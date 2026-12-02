@@ -2392,14 +2392,23 @@ app.get('/api/site-attendance/load', requireSiteAdmin, async (req, res) => {
         var empSql = 'SELECT * FROM site_attendance.employees';
         var empParams = [];
         if (scope !== null) {
-            empSql += ' WHERE site_id = $1';
+            // ← site_admin：查 employee_sites 关联
+            empSql += ' WHERE id IN (SELECT employee_id FROM site_attendance.employee_sites WHERE site_id = $1)';
             empParams.push(scope);
         }
         empSql += ' ORDER BY name';
         const employees = await pool.query(empSql, empParams);
         const projects = await pool.query('SELECT * FROM projects ORDER BY name');
         const scopes = await pool.query('SELECT id, name FROM scopes ORDER BY name');
-        res.json({ employees: employees.rows, projects: projects.rows, scopes: scopes.rows });
+        const employeeSites = await pool.query('SELECT * FROM site_attendance.employee_sites');
+        res.json({
+            employees: employees.rows,
+            projects: projects.rows,
+            scopes: scopes.rows,
+            employeeSites: employeeSites.rows.map(function(r) {
+                return { id: r.id, employeeId: r.employee_id, siteId: r.site_id };
+            })
+        });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -2407,15 +2416,14 @@ app.get('/api/site-attendance/load', requireSiteAdmin, async (req, res) => {
 
 // Create employee
 app.post('/api/site-attendance/employees', requireSiteAdmin, async (req, res) => {
-    const { name, nric, company, phone, status, remark, site_id } = req.body;
+    const { name, nric, company, phone, status, remark, site_id, site_ids } = req.body;
     if (!name || !name.trim()) return res.status(400).json({ error: 'Name required' });
 
     try {
         var scope = getSiteScope(req);
-        // admin 可以指定 site_id，site_admin 自动用自己的
         var siteId = scope !== null ? scope : (parseInt(site_id) || 0);
 
-        // 检查重複：name / nric / phone，忽略大小写和空白
+        // ← 检查重复（不变）
         const dup = await pool.query(
             `SELECT id, name, nric, phone FROM site_attendance.employees
              WHERE LOWER(TRIM(name)) = LOWER(TRIM($1))
@@ -2437,6 +2445,17 @@ app.post('/api/site-attendance/employees', requireSiteAdmin, async (req, res) =>
              VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
             [name.trim(), nric || '', company || '', phone || '', status || 'active', remark || '', siteId]
         );
+
+        // ← 存多选 sites
+        var empId = result.rows[0].id;
+        var sitesToSave = scope !== null ? [scope] : (site_ids || [siteId]);
+        for (var i = 0; i < sitesToSave.length; i++) {
+            await pool.query(
+                'INSERT INTO site_attendance.employee_sites (employee_id, site_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+                [empId, parseInt(sitesToSave[i])]
+            );
+        }
+
         res.json(result.rows[0]);
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -2446,23 +2465,21 @@ app.post('/api/site-attendance/employees', requireSiteAdmin, async (req, res) =>
 // Update employee
 app.put('/api/site-attendance/employees/:id', requireSiteAdmin, async (req, res) => {
     const { id } = req.params;
-    const { name, nric, company, phone, status, remark, site_id } = req.body;
+    const { name, nric, company, phone, status, remark, site_id, site_ids } = req.body;
     if (!name || !name.trim()) return res.status(400).json({ error: 'Name required' });
 
     try {
         var scope = getSiteScope(req);
 
-        // 验证归属：site_admin 不能改别的 site 的人
         const owner = await pool.query('SELECT site_id FROM site_attendance.employees WHERE id = $1', [id]);
         if (!owner.rows.length) return res.status(404).json({ error: 'Not found' });
         if (scope !== null && owner.rows[0].site_id !== scope) {
             return res.status(403).json({ error: 'Not your site' });
         }
 
-        // site_admin 不能改 site_id，admin 可以
         var siteId = scope !== null ? scope : (parseInt(site_id) || owner.rows[0].site_id || 0);
 
-        // 检查重複，排除自己
+        // ← 检查重复（不变）
         const dup = await pool.query(
             `SELECT id, name, nric, phone FROM site_attendance.employees
              WHERE id <> $4 AND (
@@ -2485,6 +2502,18 @@ app.put('/api/site-attendance/employees/:id', requireSiteAdmin, async (req, res)
              WHERE id=$8 RETURNING *`,
             [name.trim(), nric || '', company || '', phone || '', status || 'active', remark || '', siteId, id]
         );
+
+        // ← 更新多选 sites
+        if (scope === null && site_ids) {
+            await pool.query('DELETE FROM site_attendance.employee_sites WHERE employee_id = $1', [id]);
+            for (var i = 0; i < site_ids.length; i++) {
+                await pool.query(
+                    'INSERT INTO site_attendance.employee_sites (employee_id, site_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+                    [id, parseInt(site_ids[i])]
+                );
+            }
+        }
+
         res.json(result.rows[0]);
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -2535,10 +2564,12 @@ app.get('/api/site-attendance/work-records', requireSiteAdmin, async (req, res) 
     var empId = req.query.employeeId || '', rateType = req.query.rateType || '';
     try {
         var scope = getSiteScope(req);
-        var sql = 'SELECT wr.*, e.name as employee_name, e.site_id as emp_site_id FROM site_attendance.work_records wr JOIN site_attendance.employees e ON wr.employee_id = e.id WHERE 1=1';
+        var sql = 'SELECT wr.*, e.name as employee_name FROM site_attendance.work_records wr JOIN site_attendance.employees e ON wr.employee_id = e.id WHERE 1=1';
         var params = [], idx = 1;
         if (scope !== null) {
-            sql += ' AND e.site_id = $' + idx; params.push(scope); idx++;
+            // ← 改成：跟自己 site 关联的员工
+            sql += ' AND wr.employee_id IN (SELECT employee_id FROM site_attendance.employee_sites WHERE site_id = $' + idx + ')';
+            params.push(scope); idx++;
         }
         if (from) { sql += ' AND wr.date >= $' + idx; params.push(from); idx++; }
         if (to) { sql += ' AND wr.date <= $' + idx; params.push(to); idx++; }
@@ -2571,8 +2602,11 @@ app.post('/api/site-attendance/work-records', requireSiteAdmin, async (req, res)
             var r = records[i];
             if (!r.hours || r.hours <= 0) continue;
             if (scope !== null) {
-                var check = await pool.query('SELECT site_id FROM site_attendance.employees WHERE id = $1', [r.employeeId]);
-                if (!check.rows.length || check.rows[0].site_id !== scope) continue;
+                var check = await pool.query(
+                    'SELECT 1 FROM site_attendance.employee_sites WHERE employee_id = $1 AND site_id = $2',
+                    [r.employeeId, scope]
+                );
+                if (!check.rows.length) continue;
             }
             await pool.query(
                 `INSERT INTO site_attendance.work_records
@@ -2635,6 +2669,40 @@ app.delete('/api/site-attendance/work-records/:id', requireSiteAdmin, async (req
             }
         }
         await pool.query('DELETE FROM site_attendance.work_records WHERE id = $1', [req.params.id]);
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Employee Sites ──
+app.get('/api/site-attendance/employee-sites', requireSiteAdmin, async (req, res) => {
+    try {
+        const result = await pool.query(
+            'SELECT * FROM site_attendance.employee_sites ORDER BY employee_id, site_id'
+        );
+        res.json(result.rows.map(function(r) {
+            return { id: r.id, employeeId: r.employee_id, siteId: r.site_id };
+        }));
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/site-attendance/employees/:id/sites', requireSiteAdmin, async (req, res) => {
+    var empId = parseInt(req.params.id);
+    var siteIds = req.body.siteIds || [];
+    try {
+        var scope = getSiteScope(req);
+        if (scope !== null) {
+            var check = await pool.query('SELECT site_id FROM site_attendance.employees WHERE id = $1', [empId]);
+            if (!check.rows.length) return res.status(404).json({ error: 'Not found' });
+        }
+
+        // 全删再插（简单可靠）
+        await pool.query('DELETE FROM site_attendance.employee_sites WHERE employee_id = $1', [empId]);
+        for (var i = 0; i < siteIds.length; i++) {
+            await pool.query(
+                'INSERT INTO site_attendance.employee_sites (employee_id, site_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+                [empId, parseInt(siteIds[i])]
+            );
+        }
         res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -2983,7 +3051,6 @@ async function initDB() {
     }
 
     var saTables = [
-        // ↓↓↓ 新增 sites 表 ↓↓↓
         `CREATE TABLE IF NOT EXISTS site_attendance.sites (
             id SERIAL PRIMARY KEY,
             name VARCHAR(200) NOT NULL,
@@ -2991,7 +3058,6 @@ async function initDB() {
             remark TEXT DEFAULT '',
             created_at TIMESTAMP DEFAULT NOW()
         )`,
-        // ↑↑↑ 新增结束 ↑↑↑
         `CREATE TABLE IF NOT EXISTS site_attendance.employees (
             id SERIAL PRIMARY KEY,
             name VARCHAR(200) NOT NULL,
@@ -3022,7 +3088,13 @@ async function initDB() {
             remark TEXT DEFAULT '',
             created_by INT NOT NULL,
             created_at TIMESTAMP DEFAULT NOW()
-        )`
+        )`,
+        `CREATE TABLE IF NOT EXISTS site_attendance.employee_sites (
+            id SERIAL PRIMARY KEY,
+            employee_id INT NOT NULL REFERENCES site_attendance.employees(id) ON DELETE CASCADE,
+            site_id INT NOT NULL,
+            UNIQUE (employee_id, site_id)
+        )`,
     ];
 
     for (var i = 0; i < saTables.length; i++) {
