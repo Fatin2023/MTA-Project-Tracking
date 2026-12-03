@@ -1120,11 +1120,21 @@ function saTimeSelectsHtml(empId, prefix) {
 }
 
 function saEmpSiteDropdownHtml(empId, selectedSiteId) {
+    var mySid = currentUser && currentUser.role === 'site_admin' ? (currentUser.siteId || 0) : 0;
+
+    // ← site_admin：只显示自己的 site，不能改
+    if (mySid) {
+        var mySiteName = saGetSiteName(mySid) || '—';
+        return '<input type="hidden" class="sa-row-site" id="sa-site-' + empId + '" value="' + mySid + '">'
+            + '<span style="font-size:.78rem;color:var(--main-text2)">' + esc(mySiteName) + '</span>';
+    }
+
+    // ← admin：正常显示下拉框（过滤归档）
     var empSites = saGetEmpSites(empId);
     var opts = '<option value="0">—</option>';
     empSites.forEach(function(sid) {
         var s = (SA_DB.sites || []).find(function(x) { return x.id === sid; });
-        if (s && !s.archived) {   // ← 只要没归档的
+        if (s && !s.archived) {
             opts += '<option value="' + sid + '"' + (sid === selectedSiteId ? ' selected' : '') + '>' + esc(s.name) + '</option>';
         }
     });
@@ -3091,7 +3101,12 @@ function renderSAEmployees() {
         + '<option value="inactive"' + (statusVal === 'inactive' ? ' selected' : '') + '>Inactive</option>'
         + '</select>'
         + '<span style="font-size:.78rem;color:var(--main-text3)">' + list.length + ' employees</span>'
-        + '<button class="btn btn-green" onclick="showSAAddEmployee()" style="margin-left:auto">+ Add Employee</button>'
+        + '<div style="margin-left:auto;display:flex;gap:8px;flex-shrink:0">'
+        + (currentUser && currentUser.role === 'admin'
+            ? '<button class="btn btn-blue" onclick="showBulkAssignSite()">Bulk Assign Site</button>'
+            : '')
+        + '<button class="btn btn-green" onclick="showSAAddEmployee()">+ Add Employee</button>'
+        + '</div>'
         + '</div>'
         + '<div class="' + animT.trim() + '"><div class="table-wrap"><table><thead><tr>'
         + '<th style="width:50px">No</th><th>Name</th><th>NRIC/Passport</th><th>Company</th>'
@@ -3169,16 +3184,16 @@ async function doSAAddEmployee() {
     var phone = document.getElementById('sa-emp-phone').value.trim();
     if (!name) { errEl.textContent = 'Name required'; return; }
 
-    // ← 拿多选的 site_ids
-    var siteIds = [];
-    document.querySelectorAll('.sa-emp-site-cb:checked').forEach(function(cb) {
-        siteIds.push(parseInt(cb.value));
-    });
-    if (!siteIds.length) { errEl.textContent = 'Please select at least one Site'; return; }
-
-    // site_admin → 只用自己的 site
+    // ← site_admin 先赋值自己的 site（挪到验证前面）
     if (currentUser && currentUser.role === 'site_admin') {
-        siteIds = [currentUser.siteId || 0];
+        var siteIds = [currentUser.siteId || 0];
+    } else {
+        // admin → 从 checkbox 拿
+        var siteIds = [];
+        document.querySelectorAll('.sa-emp-site-cb:checked').forEach(function(cb) {
+            siteIds.push(parseInt(cb.value));
+        });
+        if (!siteIds.length) { errEl.textContent = 'Please select at least one Site'; return; }
     }
 
     var dup = saCheckDuplicate(name, nric, phone, null);
@@ -3193,8 +3208,8 @@ async function doSAAddEmployee() {
                 phone: phone,
                 status: document.getElementById('sa-emp-status').value,
                 remark: document.getElementById('sa-emp-remark').value.trim(),
-                site_id: siteIds[0],   // 保留兼容
-                site_ids: siteIds      // ← 新增多选
+                site_id: siteIds[0],
+                site_ids: siteIds
             }
         });
         hideModal();
@@ -3258,16 +3273,16 @@ async function doSAEditEmployee(id) {
     var phone = document.getElementById('sa-emp-phone').value.trim();
     if (!name) { errEl.textContent = 'Name required'; return; }
 
-    // ← 拿多选的 site_ids
-    var siteIds = [];
-    document.querySelectorAll('.sa-emp-site-cb:checked').forEach(function(cb) {
-        siteIds.push(parseInt(cb.value));
-    });
-    if (!siteIds.length) { errEl.textContent = 'Please select at least one Site'; return; }
-
-    // site_admin → 只用自己的 site
+    // ← site_admin 先赋值自己的 site（挪到验证前面）
     if (currentUser && currentUser.role === 'site_admin') {
-        siteIds = [currentUser.siteId || 0];
+        var siteIds = [currentUser.siteId || 0];
+    } else {
+        // admin → 从 checkbox 拿
+        var siteIds = [];
+        document.querySelectorAll('.sa-emp-site-cb:checked').forEach(function(cb) {
+            siteIds.push(parseInt(cb.value));
+        });
+        if (!siteIds.length) { errEl.textContent = 'Please select at least one Site'; return; }
     }
 
     var dup = saCheckDuplicate(name, nric, phone, id);
@@ -3282,8 +3297,8 @@ async function doSAEditEmployee(id) {
                 phone: phone,
                 status: document.getElementById('sa-emp-status').value,
                 remark: document.getElementById('sa-emp-remark').value.trim(),
-                site_id: siteIds[0],   // 保留兼容
-                site_ids: siteIds      // ← 新增多选
+                site_id: siteIds[0],
+                site_ids: siteIds
             }
         });
         hideModal();
@@ -3301,9 +3316,9 @@ function saCheckDuplicate(name, nric, phone, excludeId) {
     for (var i = 0; i < SA_DB.employees.length; i++) {
         var e = SA_DB.employees[i];
         if (excludeId && e.id === excludeId) continue;
-        if (e.name.trim().toLowerCase() === n) return 'Name already exists: ' + e.name;
-        if (ic && (e.nric || '').trim().toLowerCase() === ic) return 'NRIC/Passport already exists: ' + e.name;
-        if (ph && (e.phone || '').trim().toLowerCase() === ph) return 'Phone already exists: ' + e.name;
+        if (e.name.trim().toLowerCase() === n) return 'This employee already exist on other site. Please contact admin.';
+        if (ic && (e.nric || '').trim().toLowerCase() === ic) return 'This employee already exist on other site. Please contact admin.';
+        if (ph && (e.phone || '').trim().toLowerCase() === ph) return 'This employee already exist on other site. Please contact admin.';
     }
     return null;
 }
@@ -3333,6 +3348,94 @@ async function doDeleteSAEmployee(id) {
         renderSAEmployees();
     } catch (e) {
         alert('Failed: ' + e.message);
+    }
+}
+
+function showBulkAssignSite() {
+    var emps = (SA_DB.employees || []).filter(function(e) { return e.status === 'active'; });
+    var empsHtml = emps.map(function(e, i) {
+        var searchText = (e.name + ' ' + (e.company || '') + ' ' + (e.nric || '')).toLowerCase();
+        return '<label class="bulk-emp-row" data-search="' + esc(searchText) + '" style="display:flex;align-items:center;gap:6px;padding:4px 6px;cursor:pointer;font-size:.82rem">'
+            + '<input type="checkbox" class="bulk-emp-cb" value="' + e.id + '">'
+            + '<span style="font-family:var(--font-m);color:var(--main-text3);font-size:.72rem;min-width:18px">' + (i + 1) + '</span>'
+            + '<div style="display:flex;flex-direction:column;line-height:1.3">'
+            + '<span>' + esc(e.name) + '</span>'
+            + '<span style="font-size:.72rem;color:var(--main-text3);font-family:var(--font-m)">' + esc(e.nric || '') + ' · ' + esc(e.company || '') + '</span>'
+            + '</div>'
+            + '</label>';
+    }).join('');
+
+    var sitesHtml = (SA_DB.sites || [])
+        .filter(function(s) { return !s.archived; })
+        .map(function(s, i) {
+            var searchText = s.name.toLowerCase();
+            return '<label class="bulk-site-row" data-search="' + esc(searchText) + '" style="display:flex;align-items:center;gap:6px;padding:4px 6px;cursor:pointer;font-size:.82rem">'
+                + '<input type="checkbox" class="bulk-site-cb" value="' + s.id + '">'
+                + '<span style="font-family:var(--font-m);color:var(--main-text3);font-size:.72rem;min-width:18px">' + (i + 1) + '</span>'
+                + esc(s.name)
+                + '</label>';
+        }).join('');
+    showModal(
+        '<h3>Bulk Assign Site</h3>'
+        + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">'
+        // ── 左边：员工 ──
+        + '<div>'
+        + '<input type="text" class="input" placeholder="Search employee..." oninput="bulkFilterRows(\'.bulk-emp-row\', this.value)" style="margin-bottom:8px;width:100%;padding:6px 10px;font-size:.82rem">'
+        + '<label style="font-size:.82rem;font-weight:600;margin-bottom:8px;display:flex;align-items:center;gap:6px">'
+        + '<input type="checkbox" onchange="document.querySelectorAll(\'.bulk-emp-cb\').forEach(function(c){c.checked=this.checked}.bind(this))"> Select All Employees</label>'
+        + '<div style="max-height:250px;overflow-y:auto;border:1px solid var(--main-border);border-radius:8px;padding:8px">' + empsHtml + '</div>'
+        + '</div>'
+        // ── 右边：Site ──
+        + '<div>'
+        + '<input type="text" class="input" placeholder="Search site..." oninput="bulkFilterRows(\'.bulk-site-row\', this.value)" style="margin-bottom:8px;width:100%;padding:6px 10px;font-size:.82rem">'
+        + '<label style="font-size:.82rem;font-weight:600;margin-bottom:8px;display:flex;align-items:center;gap:6px">'
+        + '<input type="checkbox" onchange="document.querySelectorAll(\'.bulk-site-cb\').forEach(function(c){c.checked=this.checked}.bind(this))"> Select All Sites</label>'
+        + '<div style="max-height:250px;overflow-y:auto;border:1px solid var(--main-border);border-radius:8px;padding:8px">' + sitesHtml + '</div>'
+        + '</div>'
+        + '</div>'
+        + '<p class="auth-error" id="bulk-error"></p>'
+        + '<div class="btns" style="margin-top:16px">'
+        + '<button class="btn btn-ghost" onclick="hideModal()">Cancel</button> '
+        + '<button class="btn btn-accent" onclick="doBulkAssignSite()">Assign</button>'
+        + '</div>'
+    );
+}
+
+function bulkFilterRows(selector, text) {
+    var typed = text.trim().toLowerCase();
+    document.querySelectorAll(selector).forEach(function(row) {
+        var data = row.getAttribute('data-search') || '';
+        row.style.display = (!typed || data.indexOf(typed) !== -1) ? 'flex' : 'none';
+    });
+}
+
+async function doBulkAssignSite() {
+    var errEl = document.getElementById('bulk-error');
+    var empIds = [];
+    document.querySelectorAll('.bulk-emp-cb:checked').forEach(function(c) {
+        empIds.push(parseInt(c.value));
+    });
+    var siteIds = [];
+    document.querySelectorAll('.bulk-site-cb:checked').forEach(function(c) {
+        siteIds.push(parseInt(c.value));
+    });
+
+    if (!empIds.length) { errEl.textContent = 'Select at least one employee'; return; }
+    if (!siteIds.length) { errEl.textContent = 'Select at least one site'; return; }
+
+    try {
+        for (var i = 0; i < empIds.length; i++) {
+            await api('/site-attendance/employees/' + empIds[i] + '/sites', {
+                method: 'PUT',
+                body: { siteIds: siteIds }
+            });
+        }
+        hideModal();
+        await saLoadDB();
+        renderSAEmployees();
+        alert('Done! ' + empIds.length + ' employees assigned to ' + siteIds.length + ' sites.');
+    } catch (e) {
+        errEl.textContent = 'Failed: ' + e.message;
     }
 }
 
