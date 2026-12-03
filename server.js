@@ -81,9 +81,25 @@ function requireEdit(req, res, next) {
 }
 
 function requireSiteAdmin(req, res, next) {
-    requireAuth(req, res, function() {
+    requireAuth(req, res, async function() {
         if (req.user.role !== 'site_admin' && req.user.role !== 'admin') {
             return res.status(403).json({ error: 'Site Attendance access required' });
+        }
+        // A Site Admin may only use Site Attendance while their assigned site is active.
+        // Check this on every request so an already logged-in user is blocked immediately
+        // when an admin archives their site.
+        if (req.user.role === 'site_admin') {
+            try {
+                const site = await pool.query(
+                    'SELECT 1 FROM site_attendance.sites WHERE id = $1 AND archived IS NOT TRUE',
+                    [req.user.siteId]
+                );
+                if (!site.rows.length) {
+                    return res.status(403).json({ error: 'Your assigned site is archived. Site Attendance access is temporarily disabled.' });
+                }
+            } catch (err) {
+                return res.status(500).json({ error: err.message });
+            }
         }
         next();
     });
@@ -119,6 +135,15 @@ app.post('/api/login', async (req, res) => {
             return res.status(401).json({ error: 'Invalid username or password' });
         }
         const u = result.rows[0];
+        if (u.role === 'site_admin') {
+            const site = await pool.query(
+                'SELECT 1 FROM site_attendance.sites WHERE id = $1 AND archived IS NOT TRUE',
+                [u.site_id || 0]
+            );
+            if (!site.rows.length) {
+                return res.status(403).json({ error: 'Your assigned site is archived. Please contact an administrator.' });
+            }
+        }
         const token = crypto.randomBytes(32).toString('hex');
         await pool.query(
             'INSERT INTO sessions (token, user_id) VALUES ($1, $2)',
@@ -352,6 +377,11 @@ app.post('/api/users', requireEdit, async (req, res) => {
     // ↓↓↓ 加 site_id ↓↓↓
     const { username, password, role, memberId, site_id } = req.body;
     try {
+        const siteId = parseInt(site_id) || 0;
+        if (role === 'site_admin') {
+            const site = await pool.query('SELECT 1 FROM site_attendance.sites WHERE id = $1 AND archived = false', [siteId]);
+            if (!site.rows.length) return res.status(400).json({ error: 'Site Admin must be assigned to an active site' });
+        }
         const exists = await pool.query('SELECT id FROM users WHERE username = $1', [username]);
         if (exists.rows.length > 0) {
             return res.status(400).json({ error: 'Username already taken' });
@@ -359,7 +389,7 @@ app.post('/api/users', requireEdit, async (req, res) => {
         // ↓↓↓ INSERT 加 site_id ↓↓↓
         const result = await pool.query(
             'INSERT INTO users (username, password, role, member_id, site_id) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-            [username, password, role, memberId || null, parseInt(site_id) || 0]
+            [username, password, role, memberId || null, siteId]
         );
         res.json({ id: result.rows[0].id });
     } catch (err) {
@@ -371,17 +401,22 @@ app.put('/api/users/:id', requireEdit, async (req, res) => {
     // ↓↓↓ 加 site_id ↓↓↓
     const { username, password, role, memberId, site_id } = req.body;
     try {
+        const siteId = parseInt(site_id) || 0;
+        if (role === 'site_admin') {
+            const site = await pool.query('SELECT 1 FROM site_attendance.sites WHERE id = $1 AND archived = false', [siteId]);
+            if (!site.rows.length) return res.status(400).json({ error: 'Site Admin must be assigned to an active site' });
+        }
         if (password) {
             // ↓↓↓ UPDATE 加 site_id ↓↓↓
             await pool.query(
                 'UPDATE users SET username = $1, password = $2, role = $3, member_id = $4, site_id = $5 WHERE id = $6',
-                [username, password, role, memberId || null, parseInt(site_id) || 0, req.params.id]
+                [username, password, role, memberId || null, siteId, req.params.id]
             );
         } else {
             // ↓↓↓ UPDATE 加 site_id ↓↓↓
             await pool.query(
                 'UPDATE users SET username = $1, role = $2, member_id = $3, site_id = $4 WHERE id = $5',
-                [username, role, memberId || null, parseInt(site_id) || 0, req.params.id]
+                [username, role, memberId || null, siteId, req.params.id]
             );
         }
         res.json({ success: true });
@@ -2710,9 +2745,11 @@ app.put('/api/site-attendance/employees/:id/sites', requireSiteAdmin, async (req
 // ── Sites CRUD ──
 app.get('/api/site-attendance/sites', requireAuth, async (req, res) => {
     try {
-        const result = await pool.query('SELECT * FROM site_attendance.sites ORDER BY name');
+        const result = await pool.query(
+            'SELECT * FROM site_attendance.sites ORDER BY archived ASC, name'
+        );
         res.json(result.rows.map(function(r) {
-            return { id: r.id, name: r.name, location: r.location, remark: r.remark };
+            return { id: r.id, name: r.name, location: r.location, remark: r.remark, archived: r.archived || false };
         }));
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -2743,8 +2780,34 @@ app.put('/api/site-attendance/sites/:id', requireAuth, async (req, res) => {
 app.delete('/api/site-attendance/sites/:id', requireAuth, async (req, res) => {
     if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
     try {
-        await pool.query('DELETE FROM site_attendance.sites WHERE id = $1', [req.params.id]);
+        await pool.query('UPDATE site_attendance.sites SET archived = true WHERE id = $1', [req.params.id]);
+        //                                ↑ 改这句：DELETE FROM → UPDATE SET archived = true
         res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── 查活跃 site（员工/Sheet/筛选 用）──
+app.get('/api/site-attendance/sites/active', requireAuth, async (req, res) => {
+    try {
+        const result = await pool.query(
+            'SELECT * FROM site_attendance.sites WHERE archived = false ORDER BY name'
+        );
+        res.json(result.rows.map(function(r) {
+            return { id: r.id, name: r.name, location: r.location, remark: r.remark };
+        }));
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── 恢复 site ──
+app.put('/api/site-attendance/sites/:id/restore', requireAuth, async (req, res) => {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
+    try {
+        const result = await pool.query(
+            'UPDATE site_attendance.sites SET archived = false WHERE id = $1 RETURNING id, archived',
+            [req.params.id]
+        );
+        if (!result.rows.length) return res.status(404).json({ error: 'Site not found' });
+        res.json({ ok: true, site: { id: result.rows[0].id, archived: result.rows[0].archived } });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -3120,6 +3183,9 @@ async function initDB() {
         await pool.query("ALTER TABLE site_attendance.work_records ADD COLUMN IF NOT EXISTS clock_in VARCHAR(10) DEFAULT ''");
         await pool.query("ALTER TABLE site_attendance.work_records ADD COLUMN IF NOT EXISTS clock_out VARCHAR(10) DEFAULT ''");
         await pool.query("ALTER TABLE site_attendance.work_records ADD COLUMN IF NOT EXISTS duration NUMERIC(5,2) DEFAULT 0");
+        await pool.query("ALTER TABLE site_attendance.sites ADD COLUMN IF NOT EXISTS archived BOOLEAN DEFAULT FALSE");
+        // Old rows may predate the archived column; they should remain active by default.
+        await pool.query('UPDATE site_attendance.sites SET archived = false WHERE archived IS NULL');
     } catch (e) {
         console.log('SA alter skip:', e.message.substring(0, 80));
     }

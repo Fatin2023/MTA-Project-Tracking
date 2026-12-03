@@ -132,28 +132,35 @@ function saGetEmpSites(empId) {
 
 // ← 拿一个员工的所有 site names（逗号分开）
 function saGetEmpSiteNames(empId) {
-    var siteIds = saGetEmpSites(empId);
-    return siteIds.map(function(sid) {
-        return saGetSiteName(sid);
-    }).filter(Boolean).join(', ') || '—';
+    var sites = saGetEmpSites(empId);
+    var names = sites
+        .filter(function(sid) {
+            var s = (SA_DB.sites || []).find(function(x) { return x.id === sid; });
+            return s && !s.archived;   // ← 只要没归档的
+        })
+        .map(function(sid) { return saGetSiteName(sid); });
+    return names.join(', ');
 }
 
 // ← 多选 site 的 checkbox HTML
 function saGetSiteCheckboxes(selectedIds) {
-    var sel = selectedIds || [];
-    return (SA_DB.sites || []).map(function(s) {
-        var checked = sel.indexOf(s.id) !== -1;
-        return '<label style="display:flex;align-items:center;gap:6px;padding:5px 8px;border:1px solid var(--main-border);border-radius:6px;cursor:pointer;font-size:.85rem;transition:background .15s" onmouseover="this.style.background=\'var(--main-bg)\'" onmouseout="this.style.background=\'\'">'
-            + '<input type="checkbox" class="sa-emp-site-cb" value="' + s.id + '"' + (checked ? ' checked' : '') + ' style="accent-color:var(--accent)">'
-            + esc(s.name)
-            + '</label>';
+    return (SA_DB.sites || [])
+        .filter(function(s) { return !s.archived; })
+        .map(function(s) {
+            var checked = (selectedIds || []).indexOf(s.id) !== -1 ? ' checked' : '';
+            return '<label style="display:flex;align-items:center;gap:6px;padding:5px 8px;border:1px solid var(--main-border);border-radius:6px;cursor:pointer;font-size:.85rem;transition:background .15s" onmouseover="this.style.background=\'var(--main-bg)\'" onmouseout="this.style.background=\'\'">'
+                + '<input type="checkbox" class="sa-emp-site-cb" value="' + s.id + '"' + checked + ' style="accent-color:var(--accent)">'
+                + esc(s.name)
+                + '</label>';
     }).join('');
 }
 
 function saGetSiteOptions(selectedId) {
-    return (SA_DB.sites || []).map(function (s) {
-        return '<option value="' + s.id + '"' + (s.id === selectedId ? ' selected' : '') + '>' + esc(s.name) + '</option>';
-    }).join('');
+    return (SA_DB.sites || [])
+        .filter(function(s) { return !s.archived; })   // ← 加这一行
+        .map(function(s) {
+            return '<option value="' + s.id + '"' + (s.id === selectedId ? ' selected' : '') + '>' + esc(s.name) + '</option>';
+        }).join('');
 }
 
 function saGetSiteField(empSiteId) {
@@ -384,8 +391,8 @@ function renderSAPrint() {
         + '<div class="field"><label>Place</label><input class="input" id="sa-print-place" placeholder="e.g. Site Store Room" oninput="saAutoPreview()"></div>'
         + '<div class="field" style="grid-column:1/-1"><label>Conducted / Chaired by</label><input class="input" id="sa-print-conducted" placeholder="e.g. Ahmad bin Hassan" oninput="saAutoPreview()"></div>'
         + (currentUser && currentUser.role === 'admin'
-            ? '<div class="field"><label>Filter by Site</label><select class="input" id="sa-print-site" onchange="saFilterBySite()">'
-            + '<option value="">All Sites</option>' + saGetSiteOptions(0) + '</select></div>'
+            ? '<div class="field"><label>Filter by Site Project</label><select class="input" id="sa-print-site" onchange="saFilterBySite()">'
+            + '<option value="">All Site Projects</option>' + saGetSiteOptions(0) + '</select></div>'
             : '')
         + '</div>'
         + '<h3 style="margin:24px 0 16px;padding-top:16px;border-top:1px solid var(--main-border);font-size:.95rem;font-family:var(--font-d)">Select Employees</h3>'
@@ -429,7 +436,7 @@ function renderSAPrint() {
         + '<th style="padding:8px;text-align:left">Name</th>'
         + '<th style="padding:8px;text-align:left">NRIC/Passport</th>'
         + '<th style="padding:8px;text-align:left">Company</th>'
-        + '<th style="padding:8px;text-align:left">Site</th>'
+        + '<th style="padding:8px;text-align:left">Site Project</th>'
         + '<th style="padding:8px;text-align:left">Project</th>'
         + '<th style="padding:8px;text-align:center">Clock In</th>'
         + '<th style="padding:8px;text-align:center">Clock Out</th>'
@@ -1112,16 +1119,16 @@ function saTimeSelectsHtml(empId, prefix) {
         + '</div>';
 }
 
-function saEmpSiteDropdownHtml(empId, defaultSiteId) {
-    var sites = saGetEmpSites(empId);
-    if (!sites.length && defaultSiteId) sites = [defaultSiteId];
-    var opts = sites.map(function(sid) {
-        var sel = sid === defaultSiteId ? ' selected' : '';
-        return '<option value="' + sid + '"' + sel + '>' + esc(saGetSiteName(sid)) + '</option>';
-    }).join('');
-    return '<select class="sa-row-site" id="sa-site-' + empId + '" '
-        + 'style="width:110px;padding:3px 4px;font-size:.78rem;border-radius:6px">'
-        + opts + '</select>';
+function saEmpSiteDropdownHtml(empId, selectedSiteId) {
+    var empSites = saGetEmpSites(empId);
+    var opts = '<option value="0">—</option>';
+    empSites.forEach(function(sid) {
+        var s = (SA_DB.sites || []).find(function(x) { return x.id === sid; });
+        if (s && !s.archived) {   // ← 只要没归档的
+            opts += '<option value="' + sid + '"' + (sid === selectedSiteId ? ' selected' : '') + '>' + esc(s.name) + '</option>';
+        }
+    });
+    return '<select class="sa-row-site" id="sa-site-' + empId + '" style="width:100px;padding:3px 4px;font-size:.78rem;border-radius:6px">' + opts + '</select>';
 }
 
 // ── Check if all 6 fields filled → auto calculate ──
@@ -1895,7 +1902,7 @@ function renderSARecords() {
         + saRecDropdownHtml('emp', 'Employee')
         // admin → dropdown，site_admin → 锁定 label
         + (isAdmin
-            ? saRecDropdownHtml('site', 'Site')
+            ? saRecDropdownHtml('site', 'Site Project')
             : '')
         + '<div class="sa-rec-filter-item sa-rec-filter-item--btns">'
         + '<button class="btn btn-ghost" onclick="saResetRecordsFilter()">Reset</button>'
@@ -3089,7 +3096,7 @@ function renderSAEmployees() {
         + '<div class="' + animT.trim() + '"><div class="table-wrap"><table><thead><tr>'
         + '<th style="width:50px">No</th><th>Name</th><th>NRIC/Passport</th><th>Company</th>'
         // ← Site 列：site_admin 隐藏
-        + (currentUser && currentUser.role === 'site_admin' ? '' : '<th>Site</th>')
+        + (currentUser && currentUser.role === 'site_admin' ? '' : '<th>Site Project</th>')
         + '<th>Phone</th><th>Remark</th><th style="width:80px">Status</th><th style="width:90px">Actions</th>'
         + '</tr></thead><tbody>' + rows + '</tbody></table></div>'
         + pagHtml
@@ -3124,11 +3131,11 @@ function showSAAddEmployee() {
     var siteHtml;
     if (currentUser && currentUser.role === 'site_admin') {
         var mySiteName = saGetSiteName(currentUser.siteId || 0) || 'My Site';
-        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Site</label>'
+        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Site Prject</label>'
                  + '<div style="padding:10px;border:1px solid var(--main-border);border-radius:8px;color:var(--main-text2)">'
                  + esc(mySiteName) + ' </div></div>';
     } else {
-        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Sites * (can select multiple)</label>'
+        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Sites Project * (can select multiple)</label>'
                  + '<div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid var(--main-border);border-radius:8px">'
                  + saGetSiteCheckboxes([])
                  + '</div></div>';
@@ -3212,11 +3219,11 @@ function showSAEditEmployee(id) {
     var siteHtml;
     if (currentUser && currentUser.role === 'site_admin') {
         var mySiteName = saGetSiteName(currentUser.siteId || 0) || 'My Site';
-        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Site</label>'
+        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Site Project</label>'
                  + '<div style="padding:10px;border:1px solid var(--main-border);border-radius:8px;color:var(--main-text2)">'
                  + esc(mySiteName) + ' </div></div>';
     } else {
-        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Sites * (can select multiple)</label>'
+        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Sites Project * (can select multiple)</label>'
                  + '<div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid var(--main-border);border-radius:8px">'
                  + saGetSiteCheckboxes(empSiteIds)
                  + '</div></div>';
@@ -3398,9 +3405,9 @@ function renderSAReport() {
         + '<div class="sa-rec-filter-item sa-ios-date-field"><label>From</label><input class="input" id="sa-rpt-from" type="date" value="' + defaultFrom + '" onchange="saLoadReport()"></div>'
         + '<div class="sa-rec-filter-item sa-ios-date-field"><label>To</label><input class="input" id="sa-rpt-to" type="date" value="' + defaultTo + '" onchange="saLoadReport()"></div>'
         + (isAdmin
-            ? '<div class="sa-rec-filter-item"><label>Site</label><select class="input" id="sa-rpt-site" onchange="saLoadReport()">'
+            ? '<div class="sa-rec-filter-item"><label>Site Project</label><select class="input" id="sa-rpt-site" onchange="saLoadReport()">'
             + '<option value="">All Sites</option>'
-            + saGetSiteOptions(0)
+            + saGetSiteOptionsAll(0)
             + '</select></div>'
             : '')
         + '<div class="sa-rec-filter-item sa-rec-filter-item--btns">'
@@ -3422,6 +3429,13 @@ function renderSAReport() {
         });
         _saReportFirstLoad = false;
     }, 550);
+}
+
+function saGetSiteOptionsAll(selectedId) {
+    return (SA_DB.sites || [])
+        .map(function(s) {
+            return '<option value="' + s.id + '"' + (s.id === selectedId ? ' selected' : '') + '>' + esc(s.name) + '</option>';
+        }).join('');
 }
 
 function saResetReportFilter() {

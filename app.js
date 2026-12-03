@@ -986,20 +986,37 @@ let sitesFirstRender = true;
 function renderSitesPage() {
     var el = document.getElementById('admin-sites');
     if (!el) return;
-    var sites = DB.sites || [];
+
+    // ← 归档的排最后
+    var sites = (DB.sites || []).slice().sort(function(a, b) {
+        if ((a.archived ? 1 : 0) !== (b.archived ? 1 : 0)) {
+            return (a.archived ? 1 : 0) - (b.archived ? 1 : 0);
+        }
+        return a.name.localeCompare(b.name);
+    });
 
     var rows = sites.length === 0
-        ? '<tr><td colspan="5" style="text-align:center;color:var(--main-text3);padding:30px">No sites yet</td></tr>'
+        ? '<tr><td colspan="6" style="text-align:center;color:var(--main-text3);padding:30px">No sites yet</td></tr>'
         : sites.map(function(s, i) {
-            return '<tr>'
+            var isArchived = s.archived;
+            var rowStyle = isArchived ? 'style="opacity:.45;background:var(--main-bg)"' : '';
+            var nameHtml = isArchived
+                ? '<span style="text-decoration:line-through">' + esc(s.name) + '</span>'
+                : esc(s.name);
+            var statusHtml = isArchived
+                ? '<span style="color:var(--main-text3)">Archived</span>'
+                : '<span style="color:var(--ok);font-weight:600">Active</span>';
+            var actionHtml = isArchived
+                ? '<button class="btn-icon" onclick="doRestoreSite(' + s.id + ')" title="Restore" style="color:var(--ok)">&#8634;</button>'
+                : '<button class="btn-icon" onclick="showEditSite(' + s.id + ')" title="Edit">&#9998;</button> '
+                + '<button class="btn-icon danger" onclick="confirmDeleteSite(' + s.id + ')" title="Archive">&#10005;</button>';
+            return '<tr ' + rowStyle + '>'
                 + '<td style="font-family:var(--font-m);color:var(--main-text3)">' + (i + 1) + '</td>'
-                + '<td style="font-weight:600">' + esc(s.name) + '</td>'
+                + '<td style="font-weight:600">' + nameHtml + '</td>'
                 + '<td>' + esc(s.location || '—') + '</td>'
                 + '<td style="font-size:.82rem;color:var(--main-text2)">' + esc(s.remark || '—') + '</td>'
-                + '<td><div class="actions-cell">'
-                + '<button class="btn-icon" onclick="showEditSite(' + s.id + ')" title="Edit">&#9998;</button> '
-                + '<button class="btn-icon danger" onclick="confirmDeleteSite(' + s.id + ')" title="Delete">&#10005;</button>'
-                + '</div></td></tr>';
+                + '<td>' + statusHtml + '</td>'
+                + '<td><div class="actions-cell">' + actionHtml + '</div></td></tr>';
         }).join('');
 
     var animF = sitesFirstRender ? ' pt-anim-filter' : '';
@@ -1008,7 +1025,7 @@ function renderSitesPage() {
 
     el.innerHTML = ''
         + '<div class="app-header' + animF + '">'
-        + '<h2 style="margin:0">Sites</h2><div class="header-sub">Manage construction/work sites</div>'
+        + '<h2 style="margin:0">Site Project</h2><div class="header-sub">Manage construction/work sites</div>'
         + '</div>'
         + '<div class="app-body">'
         + '<div class="' + animH.trim() + '" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">'
@@ -1016,7 +1033,7 @@ function renderSitesPage() {
         + '<button class="btn btn-green" onclick="showAddSite()">+ Add Site</button>'
         + '</div>'
         + '<div class="' + animT.trim() + '"><div class="table-wrap"><table><thead><tr>'
-        + '<th style="width:50px">No</th><th>Site Name</th><th>Location</th><th>Remark</th><th style="width:90px">Actions</th>'
+        + '<th style="width:50px">No</th><th>Site Name</th><th>Location</th><th>Remark</th><th style="width:80px">Status</th><th style="width:120px">Actions</th>'
         + '</tr></thead><tbody>' + rows + '</tbody></table></div></div>'
         + '</div>';
 
@@ -1098,10 +1115,10 @@ function confirmDeleteSite(id) {
     }
     if (!site) return;
     showModal(
-        '<h3>Delete Site</h3>'
-        + '<p style="color:var(--main-text2)">Delete <strong>' + esc(site.name) + '</strong>?</p>'
+        '<h3>Archive Site</h3>'
+        + '<p style="color:var(--main-text2)">Archive <strong>' + esc(site.name) + '</strong>? It will be hidden but records are kept.</p>'
         + '<div class="btns"><button class="btn btn-ghost" onclick="hideModal()">Cancel</button>'
-        + '<button class="btn btn-danger" onclick="doDeleteSite(' + id + ')">Delete</button></div>'
+        + '<button class="btn btn-danger" onclick="doDeleteSite(' + id + ')">Archive</button></div>'
     );
 }
 
@@ -1112,6 +1129,15 @@ async function doDeleteSite(id) {
         DB.sites = await api('/site-attendance/sites');
         renderSitesPage();
     } catch (e) { alert('Delete failed: ' + e.message); }
+}
+
+async function doRestoreSite(id) {
+    try {
+        await api('/site-attendance/sites/' + id + '/restore', { method: 'PUT' });
+        hideModal();
+        DB.sites = await api('/site-attendance/sites');
+        renderSitesPage();
+    } catch (e) { alert('Restore failed: ' + e.message); }
 }
 
 /* ==========================================================
@@ -1454,7 +1480,7 @@ const showAddUser = () => {
     const posOpts = selectOptions(DB.positions, null);
     const deptOpts = selectOptions(DB.departments, null);
     // ↓↓↓ 新增：site 选项 ↓↓↓
-    const siteOpts = (DB.sites || []).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+    const siteOpts = (DB.sites || []).filter(s => !s.archived).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
     // ↑↑↑ 结束 ↑↑↑
     const viewerHtml = `<div id="viewer-scope-fields" style="display:none">
         <div class="field"><label>Work Category Access</label>
@@ -1549,7 +1575,11 @@ const showEditUser = userId => {
     const curSal = member ? latestSalary(member) : 0;
     const existing = (DB.viewerScopes || {})[user.id] || [];
     // ↓↓↓ 新增：site 选项 ↓↓↓
-    const siteOpts = (DB.sites || []).map(s => `<option value="${s.id}" ${s.id === (user.siteId || user.site_id || 0) ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+    const siteOpts = (DB.sites || []).map(s => {
+        const selected = s.id === (user.siteId || user.site_id || 0);
+        if (s.archived && !selected) return '';
+        return `<option value="${s.id}"${selected ? ' selected' : ''}${s.archived ? ' disabled' : ''}>${esc(s.name)}${s.archived ? ' (Archived)' : ''}</option>`;
+    }).join('');
     // ↑↑↑ 结束 ↑↑↑
 
     showModal(`
