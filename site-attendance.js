@@ -2431,8 +2431,7 @@ function saEditRecordGroup(recIdsJson) {
         var c = SA_RATE_COLORS[r.name] || '#6b7280';
         return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">'
             + '<span style="width:80px;font-size:.82rem;font-weight:600;color:' + c + '">' + esc(SHORT[r.name] || r.label) + '</span>'
-            + '<input class="input" id="sa-edit-h-' + r.name + '" type="number" step="0.25" min="0" value="' + val + '" style="width:80px;text-align:center;font-family:var(--font-m)">'
-            //+ '<span style="font-size:.75rem;color:var(--main-text3)">×' + parseFloat(r.multiplier).toFixed(1) + '</span>'
+            + '<input class="input" id="sa-edit-h-' + r.name + '" type="number" step="0.25" min="0" value="' + val + '" style="width:80px;text-align:center;font-family:var(--font-m)" oninput="saEditAdjustNH(\'' + r.name + '\')">'
             + '</div>';
     }).join('');
 
@@ -2463,10 +2462,10 @@ function saEditRecordGroup(recIdsJson) {
         var apmp = '<option value=""></option><option value="AM"' + (ap === 'AM' ? ' selected' : '') + '>AM</option><option value="PM"' + (ap === 'PM' ? ' selected' : '') + '>PM</option>';
         var s = 'appearance:none;-webkit-appearance:none;border:1px solid var(--main-border);border-radius:6px;background:var(--main-bg);color:var(--main-text);font-family:var(--font-m);font-size:.82rem;padding:3px;text-align:center;outline:none;cursor:pointer;';
         return '<div style="display:inline-flex;align-items:center;gap:2px">'
-            + '<select id="sa-edit-' + prefix + '-h" style="' + s + 'width:44px" onchange="saEditCalcDuration()">' + hours + '</select>'
+            + '<select id="sa-edit-' + prefix + '-h" style="' + s + 'width:44px" oninput="saEditCalcDuration()">' + hours + '</select>'
             + '<span style="font-weight:700">:</span>'
-            + '<select id="sa-edit-' + prefix + '-m" style="' + s + 'width:44px" onchange="saEditCalcDuration()">' + minutes + '</select>'
-            + '<select id="sa-edit-' + prefix + '-ap" style="' + s + 'width:50px" onchange="saEditCalcDuration()">' + apmp + '</select>'
+            + '<select id="sa-edit-' + prefix + '-m" style="' + s + 'width:44px" oninput="saEditCalcDuration()">' + minutes + '</select>'
+            + '<select id="sa-edit-' + prefix + '-ap" style="' + s + 'width:50px" oninput="saEditCalcDuration()">' + apmp + '</select>'
             + '</div>';
     }
 
@@ -2479,7 +2478,7 @@ function saEditRecordGroup(recIdsJson) {
         + '<div><label style="font-size:.75rem;color:var(--main-text3);display:block;margin-bottom:4px">Clock Out</label>' + timeHtml('out', co.h, co.m, co.ap) + '</div>'
         + '</div>'
         + siteHtml
-        + '<div class="field" style="margin-bottom:16px"><label>Break (hrs)</label><input class="input" id="sa-edit-break" type="number" step="0.25" min="0" value="' + (g.breakHours || '') + '" onchange="saEditCalcDuration()" style="width:100px"></div>'
+        + '<div class="field" style="margin-bottom:16px"><label>Break (hrs)</label><input class="input" id="sa-edit-break" type="number" step="0.25" min="0" value="' + (g.breakHours || '') + '" oninput="saEditCalcDuration()" style="width:100px"></div>'
         + '<h4 style="margin:0 0 10px;font-size:.85rem;font-family:var(--font-d)">Hours</h4>'
         + rateInputs
         + '<div class="field"><label>Remark</label><textarea class="input" id="sa-rec-edit-remark" rows="2">' + esc(g.remark || '') + '</textarea></div>'
@@ -2569,6 +2568,47 @@ function saEditCalcDuration() {
         }
     }
     // PH → 不自动，手动
+}
+
+function saEditAdjustNH(changedRate) {
+    // ← 不是 OT 的改动，不处理
+    if (changedRate !== 'ot') return;
+
+    // 算出总净工时（从 clock 算）
+    var inH = document.getElementById('sa-edit-in-h');
+    var inM = document.getElementById('sa-edit-in-m');
+    var inAP = document.getElementById('sa-edit-in-ap');
+    var outH = document.getElementById('sa-edit-out-h');
+    var outM = document.getElementById('sa-edit-out-m');
+    var outAP = document.getElementById('sa-edit-out-ap');
+    if (!inH || !inM || !inAP || !outH || !outM || !outAP) return;
+    if (!inH.value || !inM.value || !inAP.value || !outH.value || !outM.value || !outAP.value) return;
+
+    function toMin(h, m, ap) {
+        h = parseInt(h); m = parseInt(m);
+        if (ap.toUpperCase() === 'PM' && h !== 12) h += 12;
+        if (ap.toUpperCase() === 'AM' && h === 12) h = 0;
+        return h * 60 + m;
+    }
+
+    var inMin = toMin(inH.value, inM.value, inAP.value);
+    var outMin = toMin(outH.value, outM.value, outAP.value);
+    if (outMin <= inMin) outMin += 24 * 60;
+    var dur = (outMin - inMin) / 60;
+
+    var breakEl = document.getElementById('sa-edit-break');
+    var breakHrs = breakEl ? (parseFloat(breakEl.value) || 0) : 0;
+    dur -= breakHrs;
+    if (dur < 0) dur = 0;
+
+    // ← OT 手动填了多少，NH = 净工时 - OT
+    var otInput = document.getElementById('sa-edit-h-ot');
+    var otVal = otInput ? (parseFloat(otInput.value) || 0) : 0;
+    var nhVal = dur - otVal;
+    if (nhVal < 0) nhVal = 0;
+
+    var nhInput = document.getElementById('sa-edit-h-normal');
+    if (nhInput) nhInput.value = nhVal.toFixed(2);
 }
 
 function saSaveRecordGroup() {
