@@ -380,7 +380,7 @@ function renderSAPrint() {
             + '<input type="number" class="sa-break-input" id="sa-break-' + e.id + '" '
             + 'placeholder="—" min="0" max="12" step="0.25" value="" '
             + 'oninput="saCalcDuration(' + e.id + ')" '
-            + 'style="width:55px;padding:4px 6px;font-size:.82rem;text-align:center;font-family:var(--font-m)">'
+            + 'style="width:55px;padding:4px 6px;font-size:.82rem;text-align:center;font-family:var(--font-m);border:1px solid var(--main-border);border-radius:6px;background:var(--main-bg);color:var(--main-text);outline:none;cursor:pointer">'
             + '</td>'
             + '<td style="padding:6px 8px;text-align:center;font-family:var(--font-m);font-size:.82rem;font-weight:700;color:var(--main-text2)" id="sa-duration-' + e.id + '">—</td>'
             + hourInputs
