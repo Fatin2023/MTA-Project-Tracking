@@ -376,6 +376,12 @@ function renderSAPrint() {
             + '</td>'
             + '<td style="padding:4px 6px;text-align:center">' + saTimeSelectsHtml(e.id, 'in') + '</td>'
             + '<td style="padding:4px 6px;text-align:center">' + saTimeSelectsHtml(e.id, 'out') + '</td>'
+            + '<td style="padding:4px 6px;text-align:center">'
+            + '<input type="number" class="sa-break-input" id="sa-break-' + e.id + '" '
+            + 'placeholder="—" min="0" max="12" step="0.25" value="" '
+            + 'oninput="saCalcDuration(' + e.id + ')" '
+            + 'style="width:55px;padding:4px 6px;font-size:.82rem;text-align:center;font-family:var(--font-m)">'
+            + '</td>'
             + '<td style="padding:6px 8px;text-align:center;font-family:var(--font-m);font-size:.82rem;font-weight:700;color:var(--main-text2)" id="sa-duration-' + e.id + '">—</td>'
             + hourInputs
             + '</tr>';
@@ -457,12 +463,13 @@ function renderSAPrint() {
         + '<th style="padding:8px;text-align:left">Site Project</th>'
         + '<th style="padding:8px;text-align:center">Clock In</th>'
         + '<th style="padding:8px;text-align:center">Clock Out</th>'
+        + '<th style="padding:8px;text-align:center">Break</th>'
         + '<th style="padding:8px;text-align:center">Duration</th>'
         + rateHeadersHtml
         + '</tr></thead>'
         + '<tbody>' + hourInputRows + '</tbody>'
         + '<tfoot><tr style="border-top:2px solid var(--main-border);font-weight:700">'
-        + '<td colspan="8" style="padding:8px;text-align:right;font-size:.85rem">Total Hours &rarr;</td>'
+        + '<td colspan="9" style="padding:8px;text-align:right;font-size:.85rem">Total Hours &rarr;</td>'
         + rateTotalsHtml
         + '</tr></tfoot>'
         + '</table></div>'
@@ -735,6 +742,14 @@ function saCalcDuration(empId) {
     if (outMin <= inMin) outMin += 24 * 60;
 
     var dur = (outMin - inMin) / 60;
+
+    var breakEl = document.getElementById('sa-break-' + empId);
+    if (breakEl && !breakEl.value && dur > 8) {
+        breakEl.value = '1';
+    }
+    var breakHrs = breakEl ? (parseFloat(breakEl.value) || 0) : 0;
+    dur -= breakHrs;
+    if (dur < 0) dur = 0;
     dur = Math.round(dur * 4) / 4;
 
     if (durEl) durEl.textContent = dur.toFixed(1) + 'h';
@@ -748,14 +763,14 @@ function saCalcDuration(empId) {
         var sun = document.getElementById('sa-hours-' + empId + '-sunday');
         if (sun) sun.value = dur.toFixed(2);
     } else if (dow >= 1 && dow <= 6) {
-        if (dur <= 9) {
+        if (dur <= 8) {
             var nh = document.getElementById('sa-hours-' + empId + '-normal');
             if (nh) nh.value = dur.toFixed(2);
         } else {
             var nh = document.getElementById('sa-hours-' + empId + '-normal');
-            if (nh) nh.value = '9.00';
+            if (nh) nh.value = '8.00';
             var ot = document.getElementById('sa-hours-' + empId + '-ot');
-            if (ot) ot.value = (dur - 9).toFixed(2);
+            if (ot) ot.value = (dur - 8).toFixed(2);
         }
     }
 
@@ -809,6 +824,8 @@ function saSaveWorkRecords() {
         var durEl = document.getElementById('sa-duration-' + empId);
         var durationText = durEl ? durEl.textContent : '';
         var duration = parseFloat(durationText) || 0;
+        var breakEl = document.getElementById('sa-break-' + empId);
+        var breakHrs = breakEl ? (parseFloat(breakEl.value) || 0) : 0;
 
         SA_DB.rates.forEach(function (r) {
             var input = row.querySelector('#sa-hours-' + empId + '-' + r.name);
@@ -824,7 +841,8 @@ function saSaveWorkRecords() {
                     multiplier: r.multiplier,
                     clockIn: clockIn,
                     clockOut: clockOut,
-                    duration: duration
+                    duration: duration,
+                    breakHours: breakHrs
                 };
 
                 if (_saExistingRecords[key]) {
@@ -894,6 +912,7 @@ function saLoadHoursForDate() {
 
     // Clear all inputs
     document.querySelectorAll('.sa-hours-input').forEach(function (input) { input.value = ''; });
+    document.querySelectorAll('.sa-break-input').forEach(function (input) { input.value = ''; });
     document.querySelectorAll('[id^="sa-in-h-"]').forEach(function (s) { s.value = ''; });
     document.querySelectorAll('[id^="sa-in-m-"]').forEach(function (s) { s.value = ''; });
     document.querySelectorAll('[id^="sa-out-h-"]').forEach(function (s) { s.value = ''; });
@@ -945,6 +964,9 @@ function saLoadHoursForDate() {
 
                 var siteSel = document.getElementById('sa-site-' + rec.employeeId);
                 if (siteSel && rec.siteId) siteSel.value = rec.siteId;
+
+                var breakEl = document.getElementById('sa-break-' + rec.employeeId);
+                if (breakEl && rec.breakHours) breakEl.value = rec.breakHours;
 
                 var durEl = document.getElementById('sa-duration-' + rec.employeeId);
                 if (durEl && rec.duration) durEl.textContent = parseFloat(rec.duration).toFixed(1) + 'h';
@@ -2001,7 +2023,7 @@ function saRenderRecordDetailsTable() {
         var text = ((record.employeeName || '') + ' ' + saGetSiteName(record.siteId || 0) + ' ' + (record.date || '') + ' ' + (record.remark || '')).toLowerCase();
         if (!matchesEmployee || !matchesSite || (search && text.indexOf(search) === -1)) return;
         var key = record.employeeId + '_' + record.date;
-        if (!groups[key]) groups[key] = { employeeId: record.employeeId, employeeName: record.employeeName, siteId: record.siteId, date: record.date, clockIn: record.clockIn || '', clockOut: record.clockOut || '', remark: record.remark || '', hours: {}, recordIds: {} };
+        if (!groups[key]) groups[key] = { employeeId: record.employeeId, employeeName: record.employeeName, siteId: record.siteId, date: record.date, clockIn: record.clockIn || '', clockOut: record.clockOut || '', breakHours: record.breakHours || 0, remark: record.remark || '', hours: {}, recordIds: {} };
         groups[key].hours[record.rateType] = parseFloat(record.hours) || 0;
         groups[key].recordIds[record.rateType] = record.id;
     });
@@ -2055,6 +2077,7 @@ function saRenderRecordDetailsTable() {
             + '<td>' + esc(saGetSiteName(group.siteId || 0)) + '</td>'
             + '<td style="text-align:center">' + esc(group.clockIn || '—') + '</td>'
             + '<td style="text-align:center">' + esc(group.clockOut || '—') + '</td>'
+            + '<td style="text-align:center;font-family:var(--font-m)">' + (group.breakHours ? group.breakHours.toFixed(1) : '—') + '</td>'
             + rateCells
             + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + total.toFixed(1) + '</td>'
             + '<td style="text-align:right;font-family:var(--font-m);font-weight:600">' + totalAmount.toFixed(2) + '</td>'
@@ -2077,7 +2100,7 @@ function saRenderRecordDetailsTable() {
     }).join('');
 
     var totalRow = '<tfoot><tr style="border-top:2px solid var(--main-border);background:var(--main-bg);font-weight:700">'
-        + '<td colspan="6" style="text-align:right;padding:8px;font-size:.85rem">Total &rarr;</td>'
+        + '<td colspan="7" style="text-align:right;padding:8px;font-size:.85rem">Total &rarr;</td>'
         + grandRateCells
         + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + grandTotal.toFixed(1) + '</td>'
         + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + grandAmount.toFixed(2) + '</td>'
@@ -2094,7 +2117,7 @@ function saRenderRecordDetailsTable() {
 
     table.innerHTML = '<div class="crud-anim" style="background:var(--main-surface);border:1px solid var(--main-border);border-radius:var(--radius);padding:20px">'
         + '<div style="font-size:.8rem;color:var(--main-text3);margin-bottom:10px">' + detailRows.length + ' daily record' + (detailRows.length === 1 ? '' : 's') + '</div>'
-        + '<div class="table-wrap"><table><thead><tr><th>No</th><th>Date</th><th>Employee</th><th>Site Project</th><th>Clock In</th><th>Clock Out</th>' + headers + '<th>Total Hrs</th><th>Total Amount</th><th>Rate</th><th>Total Cost</th><th>Remark</th><th>Actions</th></tr></thead><tbody>' + rows + '</tbody>' + totalRow + '</table></div>'
+        + '<div class="table-wrap"><table><thead><tr><th>No</th><th>Date</th><th>Employee</th><th>Site Project</th><th>Clock In</th><th>Clock Out</th><th>Break</th>' + headers +  '<th>Total Hrs</th><th>Total Amount</th><th>Rate</th><th>Total Cost</th><th>Remark</th><th>Actions</th></tr></thead><tbody>' + rows + '</tbody>' + totalRow + '</table></div>'
         + pagHtml
         + '</div>';
 }
@@ -2165,7 +2188,8 @@ function saRenderRecordsTable() {
     var selEmp = saRecDropdownState.emp.selected;
     var sourceData = saRecFilteredData.filter(function (r) {
         var okEmp = selEmp.length === 0 || selEmp.indexOf(String(r.employeeId)) !== -1;
-        return okEmp;
+        var okSite = selectedSites.length === 0 || selectedSites.indexOf(r.siteId || 0) !== -1;
+        return okEmp && okSite;
     });
 
     var groups = {};
@@ -2349,7 +2373,6 @@ function saRenderRecordsTable() {
         + '<th style="text-align:right;min-width:55px;position:static">Rate</th>'
         + '<th style="text-align:right;min-width:80px;position:static;padding-right:16px">Total Cost</th>'
         + '</tr></thead><tbody>'
-        + '</tr></thead><tbody>'
         + rows + '</tbody></table></div>'
         + pagHtml
         + '</div>';
@@ -2378,6 +2401,7 @@ function saEditRecordGroup(recIdsJson) {
                 employeeId: r.employeeId, employeeName: r.employeeName,
                 date: r.date, siteId: r.siteId || 0,
                 clockIn: r.clockIn || '', clockOut: r.clockOut || '',
+                breakHours: r.breakHours || 0,
                 remark: r.remark || ''
             };
         }
@@ -2455,6 +2479,7 @@ function saEditRecordGroup(recIdsJson) {
         + '<div><label style="font-size:.75rem;color:var(--main-text3);display:block;margin-bottom:4px">Clock Out</label>' + timeHtml('out', co.h, co.m, co.ap) + '</div>'
         + '</div>'
         + siteHtml
+        + '<div class="field" style="margin-bottom:16px"><label>Break (hrs)</label><input class="input" id="sa-edit-break" type="number" step="0.25" min="0" value="' + (g.breakHours || '') + '" onchange="saEditCalcDuration()" style="width:100px"></div>'
         + '<h4 style="margin:0 0 10px;font-size:.85rem;font-family:var(--font-d)">Hours</h4>'
         + rateInputs
         + '<div class="field"><label>Remark</label><textarea class="input" id="sa-rec-edit-remark" rows="2">' + esc(g.remark || '') + '</textarea></div>'
@@ -2497,6 +2522,14 @@ function saEditCalcDuration() {
     if (outMin <= inMin) outMin += 24 * 60;
 
     var dur = (outMin - inMin) / 60;
+
+    var breakEl = document.getElementById('sa-edit-break');
+    if (breakEl && !breakEl.value && dur > 8) {
+        breakEl.value = '1';
+    }
+    var breakHrs = breakEl ? (parseFloat(breakEl.value) || 0) : 0;
+    dur -= breakHrs;
+    if (dur < 0) dur = 0;
     dur = Math.round(dur * 4) / 4;
 
     // ← 拿日期判断星期，fallback 用 recIds 里的日期
@@ -2525,14 +2558,14 @@ function saEditCalcDuration() {
         var sun = document.getElementById('sa-edit-h-sunday');
         if (sun) sun.value = dur.toFixed(2);
     } else if (dow >= 1 && dow <= 6) {
-        if (dur <= 9) {
+        if (dur <= 8) {
             var nh = document.getElementById('sa-edit-h-normal');
             if (nh) nh.value = dur.toFixed(2);
         } else {
             var nh = document.getElementById('sa-edit-h-normal');
-            if (nh) nh.value = '9.00';
+            if (nh) nh.value = '8.00';
             var ot = document.getElementById('sa-edit-h-ot');
-            if (ot) ot.value = (dur - 9).toFixed(2);
+            if (ot) ot.value = (dur - 8).toFixed(2);
         }
     }
     // PH → 不自动，手动
@@ -2547,6 +2580,7 @@ function saSaveRecordGroup() {
     var editSiteId = siteSelect ? parseInt(siteSelect.value) || 0 : (_saEditSiteId || 0);
     var dateInput = document.getElementById('sa-edit-date');
     var editDate = dateInput && dateInput.value ? dateInput.value : _saEditDate;
+    var breakEl = document.getElementById('sa-edit-break');
 
     var inH = document.getElementById('sa-edit-in-h');
     var inM = document.getElementById('sa-edit-in-m');
@@ -2580,7 +2614,8 @@ function saSaveRecordGroup() {
                     remark: remark,
                     clockIn: clockIn, clockOut: clockOut,
                     siteId: editSiteId,
-                    date: editDate
+                    date: editDate,
+                    breakHours: breakEl ? (parseFloat(breakEl.value) || 0) : 0
                 }
             })
         );
@@ -2823,7 +2858,7 @@ function saExportRecordDetails() {
     }
 
     // Header
-    var header = ['No', 'Date', 'Employee', 'Site Project', 'Clock In', 'Clock Out'];
+    var header = ['No', 'Date', 'Employee', 'Site Project', 'Clock In', 'Clock Out', 'Break'];
     SA_DB.rates.forEach(function (r) { header.push(SHORT[r.name] || r.label); });
     header.push('Total Hrs', 'Total Amount', 'Rate', 'Total Cost', 'Remark');
 
@@ -2840,7 +2875,8 @@ function saExportRecordDetails() {
             group.employeeName,
             saGetSiteName(group.siteId || 0),
             group.clockIn || '—',
-            group.clockOut || '—'
+            group.clockOut || '—',
+            group.breakHours ? group.breakHours.toFixed(1) : ''
         ];
         SA_DB.rates.forEach(function (rate) {
             var value = group.hours[rate.name] || 0;
@@ -2857,6 +2893,23 @@ function saExportRecordDetails() {
         rows.push(row);
     });
 
+    // ← Grand Total 行
+    var grandTotal = 0, grandAmount = 0, grandCost = 0;
+    saRecDetailRows.forEach(function (g) {
+        SA_DB.rates.forEach(function (r) { grandTotal += (g.hours[r.name] || 0); });
+        grandAmount += saCalcTotalAmount(g.hours);
+        grandCost += saGetEmpRate(g.employeeId) * saCalcTotalAmount(g.hours);
+    });
+
+    var totalRow = ['', '', 'GRAND TOTAL', '', '', '', ''];
+    SA_DB.rates.forEach(function () { totalRow.push(''); });
+    totalRow.push(grandTotal.toFixed(1));
+    totalRow.push(grandAmount.toFixed(2));
+    totalRow.push('');
+    totalRow.push(grandCost.toFixed(2));
+    totalRow.push('');
+    rows.push(totalRow);
+
     var wb = XLSX.utils.book_new();
     var ws = XLSX.utils.aoa_to_sheet(rows);
     var lastCol = header.length - 1;
@@ -2864,7 +2917,7 @@ function saExportRecordDetails() {
     ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: lastCol } }];
     ws['!cols'] = [
         { wch: 5 }, { wch: 12 }, { wch: 20 }, { wch: 14 },
-        { wch: 10 }, { wch: 10 }
+        { wch: 10 }, { wch: 10 }, { wch: 8 }
     ];
     SA_DB.rates.forEach(function () { ws['!cols'].push({ wch: 10 }); });
     ws['!cols'].push({ wch: 10 }, { wch: 13 }, { wch: 8 }, { wch: 13 }, { wch: 25 });
@@ -2891,14 +2944,17 @@ function saExportRecordDetails() {
         }
     }
 
-    // Data rows border
+    // Data rows + Grand Total style
     for (var r = 4; r < rows.length; r++) {
+        var isTotalRow = (r === rows.length - 1);
         for (var c = 0; c <= lastCol; c++) {
             var ref = XLSX.utils.encode_cell({ r: r, c: c });
             if (!ws[ref]) ws[ref] = { t: 's', v: '' };
             ws[ref].s = {
-                alignment: { horizontal: c >= 4 && c < 6 ? 'center' : 'left', vertical: 'center' },
-                border: { bottom: { style: 'thin', color: { rgb: 'D1D5DB' } } }
+                font: isTotalRow ? { bold: true, sz: 11 } : {},
+                fill: isTotalRow ? { fgColor: { rgb: 'E5E7EB' } } : undefined,
+                alignment: { horizontal: c >= 4 && c < 7 ? 'center' : 'left', vertical: 'center' },
+                border: { bottom: { style: isTotalRow ? 'medium' : 'thin', color: { rgb: 'D1D5DB' } } }
             };
         }
     }

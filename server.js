@@ -2688,6 +2688,7 @@ app.get('/api/site-attendance/work-records', requireSiteAdmin, async (req, res) 
                 multiplier: parseFloat(r.multiplier), projectId: r.project_id,
                 clockIn: r.clock_in || '', clockOut: r.clock_out || '',
                 duration: parseFloat(r.duration) || 0,
+                breakHours: parseFloat(r.break_hours) || 0,
                 remark: r.remark, createdBy: r.created_by, createdAt: r.created_at
             };
         }));
@@ -2712,16 +2713,17 @@ app.post('/api/site-attendance/work-records', requireSiteAdmin, async (req, res)
             }
             await pool.query(
                 `INSERT INTO site_attendance.work_records
-                 (employee_id, site_id, date, hours, rate_type, multiplier, project_id, clock_in, clock_out, duration, remark, created_by)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 (employee_id, site_id, date, hours, rate_type, multiplier, project_id, clock_in, clock_out, duration, break_hours, remark, created_by)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                  ON CONFLICT (employee_id, date, rate_type, COALESCE(project_id, 0))
                  DO UPDATE SET hours = EXCLUDED.hours, multiplier = EXCLUDED.multiplier,
                                clock_in = EXCLUDED.clock_in, clock_out = EXCLUDED.clock_out,
-                               duration = EXCLUDED.duration,
+                               duration = EXCLUDED.duration, break_hours = EXCLUDED.break_hours,
                                remark = EXCLUDED.remark, created_by = EXCLUDED.created_by`,
                 [r.employeeId, r.siteId || 0, r.date, r.hours, r.rateType,
                  r.multiplier, r.projectId || 0,
                  r.clockIn || '', r.clockOut || '', r.duration || 0,
+                 r.breakHours || 0,
                  r.remark || '', req.user.id]
             );
             inserted++;
@@ -2747,12 +2749,14 @@ app.put('/api/site-attendance/work-records/:id', requireSiteAdmin, async (req, r
              SET hours = $1, multiplier = $2, remark = $3,
                  clock_in = $4, clock_out = $5,
                  site_id = $6, project_id = $7,
-                 date = COALESCE($8, date)
-             WHERE id = $9 RETURNING *`,
+                 date = COALESCE($8, date),
+                 break_hours = $9
+             WHERE id = $10 RETURNING *`,
             [req.body.hours, req.body.multiplier || 1, req.body.remark || '',
              req.body.clockIn || '', req.body.clockOut || '',
              req.body.siteId || 0, req.body.projectId || 0,
              req.body.date || null,
+             req.body.breakHours || 0,
              req.params.id]
         );
         if (!result.rows.length) return res.status(404).json({ error: 'Not found' });
@@ -3263,6 +3267,7 @@ async function initDB() {
     try {
             await pool.query("ALTER TABLE site_attendance.employees ADD COLUMN IF NOT EXISTS worker_id VARCHAR(50) DEFAULT ''");
             await pool.query("ALTER TABLE site_attendance.employees ADD COLUMN IF NOT EXISTS rate NUMERIC(10,2) DEFAULT 0");
+            await pool.query("ALTER TABLE site_attendance.work_records ADD COLUMN IF NOT EXISTS break_hours NUMERIC(5,2) DEFAULT 0");
         } catch (e) {
             console.log('SA worker/rate alter skip:', e.message.substring(0, 80));
         }
