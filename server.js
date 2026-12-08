@@ -3261,6 +3261,14 @@ async function initDB() {
 
     // 兼容已有表：补 site_id 列
     try {
+            await pool.query("ALTER TABLE site_attendance.employees ADD COLUMN IF NOT EXISTS worker_id VARCHAR(50) DEFAULT ''");
+            await pool.query("ALTER TABLE site_attendance.employees ADD COLUMN IF NOT EXISTS rate NUMERIC(10,2) DEFAULT 0");
+        } catch (e) {
+            console.log('SA worker/rate alter skip:', e.message.substring(0, 80));
+        }
+
+    // 兼容已有表：补 site_id 列
+    try {
         await pool.query("ALTER TABLE site_attendance.employees ADD COLUMN IF NOT EXISTS site_id INT DEFAULT 0");
         await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS site_id INT DEFAULT 0");
         await pool.query("ALTER TABLE site_attendance.work_records ADD COLUMN IF NOT EXISTS clock_in VARCHAR(10) DEFAULT ''");
@@ -3268,10 +3276,7 @@ async function initDB() {
         await pool.query("ALTER TABLE site_attendance.work_records ADD COLUMN IF NOT EXISTS duration NUMERIC(5,2) DEFAULT 0");
         await pool.query("ALTER TABLE site_attendance.sites ADD COLUMN IF NOT EXISTS archived BOOLEAN DEFAULT FALSE");
         await pool.query('INSERT INTO site_attendance.user_sites (user_id, site_id) SELECT id, site_id FROM users WHERE role = \'site_admin\' AND site_id > 0 ON CONFLICT DO NOTHING');
-        // Old rows may predate the archived column; they should remain active by default.
         await pool.query('UPDATE site_attendance.sites SET archived = false WHERE archived IS NULL');
-        await pool.query("ALTER TABLE site_attendance.employees ADD COLUMN IF NOT EXISTS worker_id VARCHAR(50) DEFAULT ''");
-        await pool.query("ALTER TABLE site_attendance.employees ADD COLUMN IF NOT EXISTS rate NUMERIC(10,2) DEFAULT 0");
     } catch (e) {
         console.log('SA alter skip:', e.message.substring(0, 80));
     }
