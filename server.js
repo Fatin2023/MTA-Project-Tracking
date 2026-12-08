@@ -50,7 +50,8 @@ function requireAuth(req, res, next) {
     }
     var token = auth.slice(7);
     pool.query(
-        `SELECT u.id, u.username, u.role, u.member_id, u.site_id
+        `SELECT u.id, u.username, u.role, u.member_id, u.site_id,
+                COALESCE((SELECT array_agg(site_id ORDER BY site_id) FROM site_attendance.user_sites WHERE user_id = u.id), ARRAY[]::INT[]) AS site_ids
          FROM sessions s JOIN users u ON s.user_id = u.id
          WHERE s.token = $1`,
         [token]
@@ -63,7 +64,8 @@ function requireAuth(req, res, next) {
             username: result.rows[0].username,
             role: result.rows[0].role,
             memberId: result.rows[0].member_id,
-            siteId: result.rows[0].site_id || 0
+            siteId: result.rows[0].site_id || 0,
+            siteIds: result.rows[0].site_ids || []
         };
         next();
     }).catch(function(err) {
@@ -91,11 +93,11 @@ function requireSiteAdmin(req, res, next) {
         if (req.user.role === 'site_admin') {
             try {
                 const site = await pool.query(
-                    'SELECT 1 FROM site_attendance.sites WHERE id = $1 AND archived IS NOT TRUE',
-                    [req.user.siteId]
+                    'SELECT 1 FROM site_attendance.sites WHERE id = ANY($1::int[]) AND archived IS NOT TRUE',
+                    [req.user.siteIds]
                 );
                 if (!site.rows.length) {
-                    return res.status(403).json({ error: 'Your assigned site is archived. Site Attendance access is temporarily disabled.' });
+                    return res.status(403).json({ error: 'All of your assigned sites are archived. Site Attendance access is temporarily disabled.' });
                 }
             } catch (err) {
                 return res.status(500).json({ error: err.message });
@@ -137,11 +139,12 @@ app.post('/api/login', async (req, res) => {
         const u = result.rows[0];
         if (u.role === 'site_admin') {
             const site = await pool.query(
-                'SELECT 1 FROM site_attendance.sites WHERE id = $1 AND archived IS NOT TRUE',
-                [u.site_id || 0]
+                `SELECT 1 FROM site_attendance.sites WHERE id IN
+                 (SELECT site_id FROM site_attendance.user_sites WHERE user_id = $1)
+                 AND archived IS NOT TRUE`, [u.id]
             );
             if (!site.rows.length) {
-                return res.status(403).json({ error: 'Your assigned site is archived. Please contact an administrator.' });
+                return res.status(403).json({ error: 'All of your assigned sites are archived. Please contact an administrator.' });
             }
         }
         const token = crypto.randomBytes(32).toString('hex');
@@ -155,6 +158,7 @@ app.post('/api/login', async (req, res) => {
             role: u.role,
             memberId: u.member_id,
             siteId: u.site_id || 0,
+            siteIds: (await pool.query('SELECT site_id FROM site_attendance.user_sites WHERE user_id = $1 ORDER BY site_id', [u.id])).rows.map(r => r.site_id),
             token: token
         });
     } catch (err) {
@@ -341,7 +345,8 @@ app.get('/api/users', requireAuth, async (req, res) => {
     try {
         // ↓↓↓ 加 site_id ↓↓↓
         const result = await pool.query(`
-            SELECT u.*, m.name as member_name, m.position_id, m.department_id
+            SELECT u.*, m.name as member_name, m.position_id, m.department_id,
+                   COALESCE((SELECT array_agg(site_id ORDER BY site_id) FROM site_attendance.user_sites WHERE user_id = u.id), ARRAY[]::INT[]) AS site_ids
             FROM users u
             LEFT JOIN members m ON u.member_id = m.id
             ORDER BY u.id
@@ -363,7 +368,8 @@ app.get('/api/users', requireAuth, async (req, res) => {
                 memberName: r.member_name,
                 positionId: r.position_id,
                 departmentId: r.department_id,
-                siteId: r.site_id || 0,   // ← 加这行
+                siteId: r.site_id || 0,
+                siteIds: r.site_ids || [],
                 salaries
             };
         }));
@@ -375,12 +381,13 @@ app.get('/api/users', requireAuth, async (req, res) => {
 
 app.post('/api/users', requireEdit, async (req, res) => {
     // ↓↓↓ 加 site_id ↓↓↓
-    const { username, password, role, memberId, site_id } = req.body;
+    const { username, password, role, memberId, site_id, site_ids } = req.body;
     try {
-        const siteId = parseInt(site_id) || 0;
+        const siteIds = [...new Set((Array.isArray(site_ids) ? site_ids : [site_id]).map(Number).filter(Boolean))];
+        const siteId = siteIds[0] || 0;
         if (role === 'site_admin') {
-            const site = await pool.query('SELECT 1 FROM site_attendance.sites WHERE id = $1 AND archived = false', [siteId]);
-            if (!site.rows.length) return res.status(400).json({ error: 'Site Admin must be assigned to an active site' });
+            const site = await pool.query('SELECT id FROM site_attendance.sites WHERE id = ANY($1::int[]) AND archived IS NOT TRUE', [siteIds]);
+            if (site.rows.length !== siteIds.length || !siteIds.length) return res.status(400).json({ error: 'Site Admin must be assigned to at least one active site' });
         }
         const exists = await pool.query('SELECT id FROM users WHERE username = $1', [username]);
         if (exists.rows.length > 0) {
@@ -391,6 +398,7 @@ app.post('/api/users', requireEdit, async (req, res) => {
             'INSERT INTO users (username, password, role, member_id, site_id) VALUES ($1, $2, $3, $4, $5) RETURNING id',
             [username, password, role, memberId || null, siteId]
         );
+        for (const assignedSiteId of siteIds) await pool.query('INSERT INTO site_attendance.user_sites (user_id, site_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [result.rows[0].id, assignedSiteId]);
         res.json({ id: result.rows[0].id });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -399,12 +407,13 @@ app.post('/api/users', requireEdit, async (req, res) => {
 
 app.put('/api/users/:id', requireEdit, async (req, res) => {
     // ↓↓↓ 加 site_id ↓↓↓
-    const { username, password, role, memberId, site_id } = req.body;
+    const { username, password, role, memberId, site_id, site_ids } = req.body;
     try {
-        const siteId = parseInt(site_id) || 0;
+        const siteIds = [...new Set((Array.isArray(site_ids) ? site_ids : [site_id]).map(Number).filter(Boolean))];
+        const siteId = siteIds[0] || 0;
         if (role === 'site_admin') {
-            const site = await pool.query('SELECT 1 FROM site_attendance.sites WHERE id = $1 AND archived = false', [siteId]);
-            if (!site.rows.length) return res.status(400).json({ error: 'Site Admin must be assigned to an active site' });
+            const site = await pool.query('SELECT id FROM site_attendance.sites WHERE id = ANY($1::int[]) AND archived IS NOT TRUE', [siteIds]);
+            if (site.rows.length !== siteIds.length || !siteIds.length) return res.status(400).json({ error: 'Site Admin must be assigned to at least one active site' });
         }
         if (password) {
             // ↓↓↓ UPDATE 加 site_id ↓↓↓
@@ -419,6 +428,8 @@ app.put('/api/users/:id', requireEdit, async (req, res) => {
                 [username, role, memberId || null, siteId, req.params.id]
             );
         }
+        await pool.query('DELETE FROM site_attendance.user_sites WHERE user_id = $1', [req.params.id]);
+        for (const assignedSiteId of siteIds) await pool.query('INSERT INTO site_attendance.user_sites (user_id, site_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [req.params.id, assignedSiteId]);
         res.json({ success: true });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -2399,6 +2410,7 @@ async function initSiteAttendance() {
             id SERIAL PRIMARY KEY, name VARCHAR(200) NOT NULL,
             nric VARCHAR(50) DEFAULT '', company VARCHAR(200) DEFAULT '',
             phone VARCHAR(50) DEFAULT '', status VARCHAR(20) DEFAULT 'active',
+            worker_id VARCHAR(50) DEFAULT '', rate NUMERIC(10,2) DEFAULT 0,
             remark TEXT DEFAULT '', created_at TIMESTAMP DEFAULT NOW()
         )`);
         console.log('Site Attendance schema ready');
@@ -2414,10 +2426,10 @@ async function initSiteAttendance() {
    SITE ATTENDANCE — API Routes
    ========================================================== */
 
-// helper: admin 返回 null（看全部），site_admin 返回自己的 siteId
+// Admins see all sites; site admins are limited to every site assigned to them.
 function getSiteScope(req) {
     if (req.user.role === 'admin') return null;
-    return req.user.siteId || 0;
+    return req.user.siteIds || [];
 }
 
 // Load all SA data
@@ -2428,14 +2440,17 @@ app.get('/api/site-attendance/load', requireSiteAdmin, async (req, res) => {
         var empParams = [];
         if (scope !== null) {
             // ← site_admin：查 employee_sites 关联
-            empSql += ' WHERE id IN (SELECT employee_id FROM site_attendance.employee_sites WHERE site_id = $1)';
+            empSql += ' WHERE id IN (SELECT employee_id FROM site_attendance.employee_sites WHERE site_id = ANY($1::int[]))';
             empParams.push(scope);
         }
         empSql += ' ORDER BY name';
         const employees = await pool.query(empSql, empParams);
         const projects = await pool.query('SELECT * FROM projects ORDER BY name');
         const scopes = await pool.query('SELECT id, name FROM scopes ORDER BY name');
-        const employeeSites = await pool.query('SELECT * FROM site_attendance.employee_sites');
+        const employeeSites = await pool.query(
+            scope === null ? 'SELECT * FROM site_attendance.employee_sites' : 'SELECT * FROM site_attendance.employee_sites WHERE site_id = ANY($1::int[])',
+            scope === null ? [] : [scope]
+        );
         res.json({
             employees: employees.rows,
             projects: projects.rows,
@@ -2450,13 +2465,41 @@ app.get('/api/site-attendance/load', requireSiteAdmin, async (req, res) => {
 });
 
 // Create employee
+// ── Next Worker ID ──
+app.get('/api/site-attendance/next-worker-id', requireSiteAdmin, async (req, res) => {
+    try {
+        var now = new Date();
+        var yy = String(now.getFullYear()).slice(2);
+        var mm = String(now.getMonth() + 1).padStart(2, '0');
+        var dd = String(now.getDate()).padStart(2, '0');
+        var prefix = yy + mm + dd + '_';
+
+        var result = await pool.query(
+            "SELECT worker_id FROM site_attendance.employees WHERE worker_id LIKE $1",
+            [prefix + '%']
+        );
+
+        var maxSeq = 0;
+        result.rows.forEach(function (r) {
+            var seq = parseInt((r.worker_id || '').slice(prefix.length));
+            if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
+        });
+
+        res.json({ workerId: prefix + String(maxSeq + 1).padStart(3, '0') });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
 app.post('/api/site-attendance/employees', requireSiteAdmin, async (req, res) => {
-    const { name, nric, company, phone, status, remark, site_id, site_ids } = req.body;
+    const { name, nric, company, phone, status, remark, site_id, site_ids, worker_id, rate } = req.body;
     if (!name || !name.trim()) return res.status(400).json({ error: 'Name required' });
 
     try {
         var scope = getSiteScope(req);
-        var siteId = scope !== null ? scope : (parseInt(site_id) || 0);
+        var requestedSites = (site_ids || [site_id]).map(Number).filter(Boolean);
+        var allowedSites = scope !== null ? requestedSites.filter(function(id) { return scope.indexOf(id) !== -1; }) : requestedSites;
+        if (!allowedSites.length || (scope !== null && allowedSites.length !== requestedSites.length)) return res.status(403).json({ error: 'Select one of your assigned sites' });
+        var siteId = allowedSites[0];
 
         // ← 检查重复（不变）
         const dup = await pool.query(
@@ -2475,15 +2518,36 @@ app.post('/api/site-attendance/employees', requireSiteAdmin, async (req, res) =>
             return res.status(409).json({ error: field + ' already exists (' + d.name + ')' });
         }
 
+        // ← 后端自动生成 Worker ID（前端没传时）
+        var finalWorkerId = (worker_id || '').trim();
+        if (!finalWorkerId) {
+            var now = new Date();
+            var yy = String(now.getFullYear()).slice(2);
+            var mm = String(now.getMonth() + 1).padStart(2, '0');
+            var dd = String(now.getDate()).padStart(2, '0');
+            var prefix = yy + mm + dd + '_';
+            var maxResult = await pool.query(
+                "SELECT worker_id FROM site_attendance.employees WHERE worker_id LIKE $1",
+                [prefix + '%']
+            );
+            var maxSeq = 0;
+            maxResult.rows.forEach(function (r) {
+                var seq = parseInt((r.worker_id || '').slice(prefix.length));
+                if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
+            });
+            finalWorkerId = prefix + String(maxSeq + 1).padStart(3, '0');
+        }
+
         const result = await pool.query(
-            `INSERT INTO site_attendance.employees (name, nric, company, phone, status, remark, site_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-            [name.trim(), nric || '', company || '', phone || '', status || 'active', remark || '', siteId]
+            `INSERT INTO site_attendance.employees (name, nric, company, phone, status, remark, site_id, worker_id, rate)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+            [name.trim(), nric || '', company || '', phone || '', status || 'active', remark || '', siteId, finalWorkerId, rate || 0]
         );
+        
 
         // ← 存多选 sites
         var empId = result.rows[0].id;
-        var sitesToSave = scope !== null ? [scope] : (site_ids || [siteId]);
+        var sitesToSave = allowedSites;
         for (var i = 0; i < sitesToSave.length; i++) {
             await pool.query(
                 'INSERT INTO site_attendance.employee_sites (employee_id, site_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
@@ -2500,7 +2564,7 @@ app.post('/api/site-attendance/employees', requireSiteAdmin, async (req, res) =>
 // Update employee
 app.put('/api/site-attendance/employees/:id', requireSiteAdmin, async (req, res) => {
     const { id } = req.params;
-    const { name, nric, company, phone, status, remark, site_id, site_ids } = req.body;
+    const { name, nric, company, phone, status, remark, site_id, site_ids, worker_id, rate } = req.body;
     if (!name || !name.trim()) return res.status(400).json({ error: 'Name required' });
 
     try {
@@ -2508,11 +2572,14 @@ app.put('/api/site-attendance/employees/:id', requireSiteAdmin, async (req, res)
 
         const owner = await pool.query('SELECT site_id FROM site_attendance.employees WHERE id = $1', [id]);
         if (!owner.rows.length) return res.status(404).json({ error: 'Not found' });
-        if (scope !== null && owner.rows[0].site_id !== scope) {
+        if (scope !== null && !(await pool.query('SELECT 1 FROM site_attendance.employee_sites WHERE employee_id = $1 AND site_id = ANY($2::int[])', [id, scope])).rows.length) {
             return res.status(403).json({ error: 'Not your site' });
         }
 
-        var siteId = scope !== null ? scope : (parseInt(site_id) || owner.rows[0].site_id || 0);
+        var requestedSites = (site_ids || [site_id]).map(Number).filter(Boolean);
+        var allowedSites = scope !== null ? requestedSites.filter(function(site) { return scope.indexOf(site) !== -1; }) : requestedSites;
+        if (!allowedSites.length || (scope !== null && allowedSites.length !== requestedSites.length)) return res.status(403).json({ error: 'Select one of your assigned sites' });
+        var siteId = allowedSites[0];
 
         // ← 检查重复（不变）
         const dup = await pool.query(
@@ -2533,18 +2600,18 @@ app.put('/api/site-attendance/employees/:id', requireSiteAdmin, async (req, res)
         }
 
         const result = await pool.query(
-            `UPDATE site_attendance.employees SET name=$1, nric=$2, company=$3, phone=$4, status=$5, remark=$6, site_id=$7
-             WHERE id=$8 RETURNING *`,
-            [name.trim(), nric || '', company || '', phone || '', status || 'active', remark || '', siteId, id]
+            `UPDATE site_attendance.employees SET name=$1, nric=$2, company=$3, phone=$4, status=$5, remark=$6, site_id=$7, worker_id=$8, rate=$9
+            WHERE id=$10 RETURNING *`,
+            [name.trim(), nric || '', company || '', phone || '', status || 'active', remark || '', siteId, worker_id || '', rate || 0, id]
         );
 
         // ← 更新多选 sites
-        if (scope === null && site_ids) {
+        if (site_ids) {
             await pool.query('DELETE FROM site_attendance.employee_sites WHERE employee_id = $1', [id]);
-            for (var i = 0; i < site_ids.length; i++) {
+            for (var i = 0; i < allowedSites.length; i++) {
                 await pool.query(
                     'INSERT INTO site_attendance.employee_sites (employee_id, site_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
-                    [id, parseInt(site_ids[i])]
+                    [id, allowedSites[i]]
                 );
             }
         }
@@ -2561,7 +2628,7 @@ app.delete('/api/site-attendance/employees/:id', requireSiteAdmin, async (req, r
         var scope = getSiteScope(req);
         const owner = await pool.query('SELECT site_id FROM site_attendance.employees WHERE id = $1', [req.params.id]);
         if (!owner.rows.length) return res.status(404).json({ error: 'Not found' });
-        if (scope !== null && owner.rows[0].site_id !== scope) {
+        if (scope !== null && !(await pool.query('SELECT 1 FROM site_attendance.employee_sites WHERE employee_id = $1 AND site_id = ANY($2::int[])', [req.params.id, scope])).rows.length) {
             return res.status(403).json({ error: 'Not your site' });
         }
         await pool.query('DELETE FROM site_attendance.employees WHERE id = $1', [req.params.id]);
@@ -2603,7 +2670,7 @@ app.get('/api/site-attendance/work-records', requireSiteAdmin, async (req, res) 
         var params = [], idx = 1;
         if (scope !== null) {
             // ← 改成：跟自己 site 关联的员工
-            sql += ' AND wr.employee_id IN (SELECT employee_id FROM site_attendance.employee_sites WHERE site_id = $' + idx + ')';
+            sql += ' AND wr.site_id = ANY($' + idx + '::int[])';
             params.push(scope); idx++;
         }
         if (from) { sql += ' AND wr.date >= $' + idx; params.push(from); idx++; }
@@ -2638,8 +2705,8 @@ app.post('/api/site-attendance/work-records', requireSiteAdmin, async (req, res)
             if (!r.hours || r.hours <= 0) continue;
             if (scope !== null) {
                 var check = await pool.query(
-                    'SELECT 1 FROM site_attendance.employee_sites WHERE employee_id = $1 AND site_id = $2',
-                    [r.employeeId, scope]
+                    'SELECT 1 FROM site_attendance.employee_sites WHERE employee_id = $1 AND site_id = $2 AND $2 = ANY($3::int[])',
+                    [r.employeeId, Number(r.siteId), scope]
                 );
                 if (!check.rows.length) continue;
             }
@@ -2652,7 +2719,7 @@ app.post('/api/site-attendance/work-records', requireSiteAdmin, async (req, res)
                                clock_in = EXCLUDED.clock_in, clock_out = EXCLUDED.clock_out,
                                duration = EXCLUDED.duration,
                                remark = EXCLUDED.remark, created_by = EXCLUDED.created_by`,
-                [r.employeeId, r.siteId || scope || 0, r.date, r.hours, r.rateType,
+                [r.employeeId, r.siteId || 0, r.date, r.hours, r.rateType,
                  r.multiplier, r.projectId || 0,
                  r.clockIn || '', r.clockOut || '', r.duration || 0,
                  r.remark || '', req.user.id]
@@ -2668,10 +2735,10 @@ app.put('/api/site-attendance/work-records/:id', requireSiteAdmin, async (req, r
         var scope = getSiteScope(req);
         if (scope !== null) {
             var check = await pool.query(
-                'SELECT e.site_id FROM site_attendance.work_records wr JOIN site_attendance.employees e ON wr.employee_id = e.id WHERE wr.id = $1',
-                [req.params.id]
+                'SELECT 1 FROM site_attendance.work_records WHERE id = $1 AND site_id = ANY($2::int[])',
+                [req.params.id, scope]
             );
-            if (!check.rows.length || check.rows[0].site_id !== scope) {
+            if (!check.rows.length || scope.indexOf(Number(req.body.siteId)) === -1) {
                 return res.status(403).json({ error: 'Not your site' });
             }
         }
@@ -2679,11 +2746,13 @@ app.put('/api/site-attendance/work-records/:id', requireSiteAdmin, async (req, r
             `UPDATE site_attendance.work_records
              SET hours = $1, multiplier = $2, remark = $3,
                  clock_in = $4, clock_out = $5,
-                 site_id = $6, project_id = $7
-             WHERE id = $8 RETURNING *`,
+                 site_id = $6, project_id = $7,
+                 date = COALESCE($8, date)
+             WHERE id = $9 RETURNING *`,
             [req.body.hours, req.body.multiplier || 1, req.body.remark || '',
              req.body.clockIn || '', req.body.clockOut || '',
              req.body.siteId || 0, req.body.projectId || 0,
+             req.body.date || null,
              req.params.id]
         );
         if (!result.rows.length) return res.status(404).json({ error: 'Not found' });
@@ -2696,10 +2765,10 @@ app.delete('/api/site-attendance/work-records/:id', requireSiteAdmin, async (req
         var scope = getSiteScope(req);
         if (scope !== null) {
             var check = await pool.query(
-                'SELECT e.site_id FROM site_attendance.work_records wr JOIN site_attendance.employees e ON wr.employee_id = e.id WHERE wr.id = $1',
-                [req.params.id]
+                'SELECT 1 FROM site_attendance.work_records WHERE id = $1 AND site_id = ANY($2::int[])',
+                [req.params.id, scope]
             );
-            if (!check.rows.length || check.rows[0].site_id !== scope) {
+            if (!check.rows.length) {
                 return res.status(403).json({ error: 'Not your site' });
             }
         }
@@ -2711,8 +2780,10 @@ app.delete('/api/site-attendance/work-records/:id', requireSiteAdmin, async (req
 // ── Employee Sites ──
 app.get('/api/site-attendance/employee-sites', requireSiteAdmin, async (req, res) => {
     try {
+        var scope = getSiteScope(req);
         const result = await pool.query(
-            'SELECT * FROM site_attendance.employee_sites ORDER BY employee_id, site_id'
+            scope === null ? 'SELECT * FROM site_attendance.employee_sites ORDER BY employee_id, site_id' : 'SELECT * FROM site_attendance.employee_sites WHERE site_id = ANY($1::int[]) ORDER BY employee_id, site_id',
+            scope === null ? [] : [scope]
         );
         res.json(result.rows.map(function(r) {
             return { id: r.id, employeeId: r.employee_id, siteId: r.site_id };
@@ -2726,12 +2797,17 @@ app.put('/api/site-attendance/employees/:id/sites', requireSiteAdmin, async (req
     try {
         var scope = getSiteScope(req);
         if (scope !== null) {
-            var check = await pool.query('SELECT site_id FROM site_attendance.employees WHERE id = $1', [empId]);
+            var check = await pool.query('SELECT 1 FROM site_attendance.employee_sites WHERE employee_id = $1 AND site_id = ANY($2::int[])', [empId, scope]);
             if (!check.rows.length) return res.status(404).json({ error: 'Not found' });
+            if (siteIds.some(function(id) { return scope.indexOf(Number(id)) === -1; })) return res.status(403).json({ error: 'Not your site' });
         }
 
-        // 全删再插（简单可靠）
-        await pool.query('DELETE FROM site_attendance.employee_sites WHERE employee_id = $1', [empId]);
+        // A Site Admin may only replace assignments within their own sites; preserve others.
+        if (scope === null) {
+            await pool.query('DELETE FROM site_attendance.employee_sites WHERE employee_id = $1', [empId]);
+        } else {
+            await pool.query('DELETE FROM site_attendance.employee_sites WHERE employee_id = $1 AND site_id = ANY($2::int[])', [empId, scope]);
+        }
         for (var i = 0; i < siteIds.length; i++) {
             await pool.query(
                 'INSERT INTO site_attendance.employee_sites (employee_id, site_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
@@ -3129,6 +3205,8 @@ async function initDB() {
             phone VARCHAR(50) DEFAULT '',
             status VARCHAR(20) DEFAULT 'active',
             site_id INT DEFAULT 0,
+            worker_id VARCHAR(50) DEFAULT '',
+            rate NUMERIC(10,2) DEFAULT 0,
             remark TEXT DEFAULT '',
             created_at TIMESTAMP DEFAULT NOW()
         )`,
@@ -3158,6 +3236,11 @@ async function initDB() {
             site_id INT NOT NULL,
             UNIQUE (employee_id, site_id)
         )`,
+        `CREATE TABLE IF NOT EXISTS site_attendance.user_sites (
+            user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            site_id INT NOT NULL REFERENCES site_attendance.sites(id) ON DELETE CASCADE,
+            PRIMARY KEY (user_id, site_id)
+        )`,
     ];
 
     for (var i = 0; i < saTables.length; i++) {
@@ -3184,8 +3267,11 @@ async function initDB() {
         await pool.query("ALTER TABLE site_attendance.work_records ADD COLUMN IF NOT EXISTS clock_out VARCHAR(10) DEFAULT ''");
         await pool.query("ALTER TABLE site_attendance.work_records ADD COLUMN IF NOT EXISTS duration NUMERIC(5,2) DEFAULT 0");
         await pool.query("ALTER TABLE site_attendance.sites ADD COLUMN IF NOT EXISTS archived BOOLEAN DEFAULT FALSE");
+        await pool.query('INSERT INTO site_attendance.user_sites (user_id, site_id) SELECT id, site_id FROM users WHERE role = \'site_admin\' AND site_id > 0 ON CONFLICT DO NOTHING');
         // Old rows may predate the archived column; they should remain active by default.
         await pool.query('UPDATE site_attendance.sites SET archived = false WHERE archived IS NULL');
+        await pool.query("ALTER TABLE site_attendance.employees ADD COLUMN IF NOT EXISTS worker_id VARCHAR(50) DEFAULT ''");
+        await pool.query("ALTER TABLE site_attendance.employees ADD COLUMN IF NOT EXISTS rate NUMERIC(10,2) DEFAULT 0");
     } catch (e) {
         console.log('SA alter skip:', e.message.substring(0, 80));
     }

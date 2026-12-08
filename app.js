@@ -1480,15 +1480,17 @@ const showAddUser = () => {
     const posOpts = selectOptions(DB.positions, null);
     const deptOpts = selectOptions(DB.departments, null);
     // ↓↓↓ 新增：site 选项 ↓↓↓
-    const siteOpts = (DB.sites || []).filter(s => !s.archived).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+    const siteChecks = (DB.sites || []).filter(s => !s.archived).map(s =>
+        `<label style="display:flex;align-items:center;gap:7px;padding:7px 9px;border:1px solid var(--main-border);border-radius:7px;cursor:pointer"><input type="checkbox" class="add-site-admin-cb" value="${s.id}" style="accent-color:var(--accent)"><span>${esc(s.name)}</span></label>`
+    ).join('');
     // ↑↑↑ 结束 ↑↑↑
     const viewerHtml = `<div id="viewer-scope-fields" style="display:none">
         <div class="field"><label>Work Category Access</label>
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px">${scopeCheckboxes([], 'add-viewer-scope-cb')}</div></div></div>`;
     // ↓↓↓ 新增：site 字段（默认隐藏） ↓↓↓
     const siteField = `<div id="site-admin-fields" style="display:none">
-        <div class="field"><label>Site <span style="font-size:.72rem;color:var(--main-text3)">(required for Site Admin)</span></label>
-        <select class="input" id="adduser-site"><option value="">Select Site...</option>${siteOpts}</select></div></div>`;
+        <div class="field"><label>Sites <span style="font-size:.72rem;color:var(--main-text3)">(select one or more for Site Admin)</span></label>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;padding:8px;border:1px solid var(--main-border);border-radius:var(--radius);max-height:180px;overflow-y:auto">${siteChecks || '<span style="color:var(--main-text3)">No active sites available.</span>'}</div></div></div>`;
     // ↑↑↑ 结束 ↑↑↑
     showModal(`
     <div style="max-height:85vh;display:flex;flex-direction:column">
@@ -1530,11 +1532,10 @@ const doAddUser = async () => {
     if (pass.length < 6) { errEl.textContent = 'Password: min 6 characters'; return; }
 
     // ↓↓↓ 新增：site_admin 必须选 site ↓↓↓
-    let siteId = 0;
+    let siteIds = [];
     if (role === 'site_admin') {
-        const siteEl = document.getElementById('adduser-site');
-        if (!siteEl || !siteEl.value) { errEl.textContent = 'Please select a Site'; return; }
-        siteId = parseInt(siteEl.value) || 0;
+        siteIds = [...document.querySelectorAll('.add-site-admin-cb:checked')].map(el => parseInt(el.value)).filter(Boolean);
+        if (!siteIds.length) { errEl.textContent = 'Please select at least one Site'; return; }
     }
     // ↑↑↑ 结束 ↑↑↑
 
@@ -1556,7 +1557,7 @@ const doAddUser = async () => {
         // ↓↓↓ body 加 site_id ↓↓↓
         const result = await api('/users', {
             method:'POST',
-            body:{ username, password:pass, role, memberId, site_id: siteId }
+            body:{ username, password:pass, role, memberId, site_id: siteIds[0] || 0, site_ids: siteIds }
         });
         // ↑↑↑ 结束 ↑↑↑
         if (role === 'viewer' && result?.id) {
@@ -1575,10 +1576,11 @@ const showEditUser = userId => {
     const curSal = member ? latestSalary(member) : 0;
     const existing = (DB.viewerScopes || {})[user.id] || [];
     // ↓↓↓ 新增：site 选项 ↓↓↓
-    const siteOpts = (DB.sites || []).map(s => {
-        const selected = s.id === (user.siteId || user.site_id || 0);
-        if (s.archived && !selected) return '';
-        return `<option value="${s.id}"${selected ? ' selected' : ''}${s.archived ? ' disabled' : ''}>${esc(s.name)}${s.archived ? ' (Archived)' : ''}</option>`;
+    const assignedSiteIds = user.siteIds || [user.siteId || user.site_id || 0].filter(Boolean);
+    const siteChecks = (DB.sites || []).map(s => {
+        const selected = assignedSiteIds.indexOf(s.id) !== -1;
+        if (s.archived) return '';
+        return `<label style="display:flex;align-items:center;gap:7px;padding:7px 9px;border:1px solid var(--main-border);border-radius:7px;cursor:pointer"><input type="checkbox" class="edit-site-admin-cb" value="${s.id}"${selected ? ' checked' : ''} style="accent-color:var(--accent)"><span>${esc(s.name)}</span></label>`;
     }).join('');
     // ↑↑↑ 结束 ↑↑↑
 
@@ -1595,8 +1597,8 @@ const showEditUser = userId => {
             </div>
             <!-- ↓↓↓ 新增：site 字段 ↓↓↓ -->
             <div id="edit-site-fields"${user.role!=='site_admin'?' style="display:none"':''}>
-                <div class="field"><label>Site <span style="font-size:.72rem;color:var(--main-text3)">(required for Site Admin)</span></label>
-                <select class="input" id="edituser-site"><option value="">Select Site...</option>${siteOpts}</select></div>
+                <div class="field"><label>Sites <span style="font-size:.72rem;color:var(--main-text3)">(select one or more for Site Admin)</span></label>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;padding:8px;border:1px solid var(--main-border);border-radius:var(--radius);max-height:180px;overflow-y:auto">${siteChecks || '<span style="color:var(--main-text3)">No active sites available.</span>'}</div></div>
             </div>
             <!-- ↑↑↑ 结束 ↑↑↑ -->
             <div id="edit-viewer-scope-fields"${user.role!=='viewer'?' style="display:none"':''}>
@@ -1637,11 +1639,10 @@ const doEditUser = async userId => {
     if (newPass && newPass.length < 6) { errEl.textContent = 'Min 6 characters'; return; }
 
     // ↓↓↓ 新增：site_admin 必须选 site ↓↓↓
-    let siteId = 0;
+    let siteIds = [];
     if (newRole === 'site_admin') {
-        const siteEl = document.getElementById('edituser-site');
-        if (!siteEl || !siteEl.value) { errEl.textContent = 'Please select a Site'; return; }
-        siteId = parseInt(siteEl.value) || 0;
+        siteIds = [...document.querySelectorAll('.edit-site-admin-cb:checked')].map(el => parseInt(el.value)).filter(Boolean);
+        if (!siteIds.length) { errEl.textContent = 'Please select at least one Site'; return; }
     }
     // ↑↑↑ 结束 ↑↑↑
 
@@ -1663,7 +1664,7 @@ const doEditUser = async userId => {
     }
 
     // ↓↓↓ body 加 site_id ↓↓↓
-    await api('/users/'+userId, { method:'PUT', body:{ username:newUsername, password:newPass || null, role:newRole, memberId, site_id: siteId } });
+    await api('/users/'+userId, { method:'PUT', body:{ username:newUsername, password:newPass || null, role:newRole, memberId, site_id:siteIds[0] || 0, site_ids:siteIds } });
     // ↑↑↑ 结束 ↑↑↑
 
     if (memberId) {

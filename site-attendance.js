@@ -49,7 +49,14 @@ async function saLoadDB() {
     try {
         var data = await api('/site-attendance/load');
         SA_DB.employees = (data.employees || []).map(function (e) {
-            return { id: e.id, name: e.name, nric: e.nric, company: e.company, phone: e.phone, status: e.status, remark: e.remark, site_id: e.site_id || 0, createdAt: e.created_at };
+            return {
+                id: e.id, name: e.name, nric: e.nric, company: e.company,
+                phone: e.phone, status: e.status, remark: e.remark,
+                site_id: e.site_id || 0,
+                worker_id: e.worker_id || '',
+                rate: e.rate,
+                createdAt: e.created_at
+            };
         });
         SA_DB.projects = (data.projects || []).map(function (p) {
             return { id: p.id, name: p.name, categoryId: p.category_id };
@@ -121,6 +128,22 @@ function saGetSiteName(siteId) {
     return 'Site ' + siteId;
 }
 
+function saMySiteIds() {
+    if (!currentUser) return [];
+    return (currentUser.siteIds && currentUser.siteIds.length ? currentUser.siteIds : [currentUser.siteId || 0]).map(Number).filter(Boolean);
+}
+
+function saIsMySite(siteId) {
+    return saMySiteIds().indexOf(Number(siteId)) !== -1;
+}
+
+function saAccessibleSites() {
+    var sites = (SA_DB.sites || []).filter(function(s) { return !s.archived; });
+    return currentUser && currentUser.role === 'site_admin'
+        ? sites.filter(function(s) { return saIsMySite(s.id); })
+        : sites;
+}
+
 // ← 拿一个员工的所有 sites
 function saGetEmpSites(empId) {
     return (SA_DB.employeeSites || []).filter(function(es) {
@@ -144,8 +167,7 @@ function saGetEmpSiteNames(empId) {
 
 // ← 多选 site 的 checkbox HTML
 function saGetSiteCheckboxes(selectedIds) {
-    return (SA_DB.sites || [])
-        .filter(function(s) { return !s.archived; })
+    return saAccessibleSites()
         .map(function(s) {
             var checked = (selectedIds || []).indexOf(s.id) !== -1 ? ' checked' : '';
             return '<label style="display:flex;align-items:center;gap:6px;padding:5px 8px;border:1px solid var(--main-border);border-radius:6px;cursor:pointer;font-size:.85rem;transition:background .15s" onmouseover="this.style.background=\'var(--main-bg)\'" onmouseout="this.style.background=\'\'">'
@@ -156,28 +178,59 @@ function saGetSiteCheckboxes(selectedIds) {
 }
 
 function saGetSiteOptions(selectedId) {
-    return (SA_DB.sites || [])
-        .filter(function(s) { return !s.archived; })   // ← 加这一行
+    return saAccessibleSites()
         .map(function(s) {
             return '<option value="' + s.id + '"' + (s.id === selectedId ? ' selected' : '') + '>' + esc(s.name) + '</option>';
         }).join('');
 }
 
 function saGetSiteField(empSiteId) {
-    var isAdmin = currentUser && currentUser.role === 'admin';
-    if (isAdmin) {
+    if (currentUser && (currentUser.role === 'admin' || currentUser.role === 'site_admin')) {
         return '<div class="field"><label>Site</label><select class="input" id="sa-emp-site">'
             + '<option value="">Select Site...</option>'
             + saGetSiteOptions(empSiteId || 0)
             + '</select></div>';
     } else {
-        var mySite = currentUser.siteId || 0;
+        var mySite = saMySiteIds()[0] || 0;
         return '<div class="field"><label>Site</label>'
             + '<div style="padding:10px 12px;background:var(--main-bg);border:1px solid var(--main-border);border-radius:var(--radius);font-size:.85rem;color:var(--main-text2)">'
             + esc(saGetSiteName(mySite)) + ' <span style="font-size:.72rem;color:var(--main-text3)">(locked)</span></div>'
             + '<input type="hidden" id="sa-emp-site" value="' + mySite + '">'
             + '</div>';
     }
+}
+
+function saMonthToRange(monthVal) {
+    var match = /^(\d{4})-(\d{2})$/.exec(monthVal || '');
+    if (!match) return { from: '', to: '' };
+    var year = parseInt(match[1], 10);
+    var monthIndex = parseInt(match[2], 10) - 1;
+    var firstDay = match[1] + '-' + match[2] + '-01';
+    var lastDayNum = new Date(year, monthIndex + 1, 0).getDate();
+    var lastDay = match[1] + '-' + match[2] + '-' + String(lastDayNum).padStart(2, '0');
+    return { from: firstDay, to: lastDay };
+}
+
+function saRptToggleMode() {
+    var mode = document.getElementById('sa-rpt-mode').value;
+    var monthWrap = document.getElementById('sa-rpt-month-wrap');
+    var fromWrap = document.getElementById('sa-rpt-from-wrap');
+    var toWrap = document.getElementById('sa-rpt-to-wrap');
+    if (monthWrap) monthWrap.style.display = mode === 'month' ? '' : 'none';
+    if (fromWrap) fromWrap.style.display = mode === 'range' ? '' : 'none';
+    if (toWrap) toWrap.style.display = mode === 'range' ? '' : 'none';
+    saLoadReport();
+}
+
+function saRecDetailToggleMode() {
+    var mode = document.getElementById('sa-rec-detail-mode').value;
+    var monthWrap = document.getElementById('sa-rec-detail-month-wrap');
+    var fromWrap = document.getElementById('sa-rec-detail-from-wrap');
+    var toWrap = document.getElementById('sa-rec-detail-to-wrap');
+    if (monthWrap) monthWrap.style.display = mode === 'month' ? '' : 'none';
+    if (fromWrap) fromWrap.style.display = mode === 'range' ? '' : 'none';
+    if (toWrap) toWrap.style.display = mode === 'range' ? '' : 'none';
+    saLoadRecordDetails();
 }
 
 
@@ -277,30 +330,18 @@ function renderSAPrint() {
     var el = document.getElementById('sa-sa-print');
     if (!el) { saPrintRenderLock = false; return; }
 
-    var activeEmps = SA_DB.employees.filter(function (e) { return e.status === 'active'; })
-        .sort(function (a, b) { return a.name.localeCompare(b.name); });
+    var activeEmps = SA_DB.employees.filter(function (e) { return e.status === 'active'; });
 
-    var targetNames = ['project'];
-    var allowedCategoryIds = (SA_DB.scopes || [])
-        .filter(function (s) {
-            var n = (s.name || '').trim().toLowerCase();
-            return targetNames.indexOf(n) !== -1;
-        })
-        .map(function (s) { return s.id; });
+    // ← site_admin 只看自己 site 的员工
+    if (currentUser && currentUser.role === 'site_admin') {
+        var mySids = saMySiteIds();
+        activeEmps = activeEmps.filter(function (e) {
+            var empSites = saGetEmpSites(e.id);
+            return empSites.some(function(sid) { return mySids.indexOf(sid) !== -1; });
+        });
+    }
 
-    var seenOther = false;
-    var filteredProjects = SA_DB.projects
-        .filter(function (p) { return allowedCategoryIds.indexOf(p.categoryId) !== -1; })
-        .filter(function (p) {
-            if (p.name.trim().toLowerCase() === 'other') {
-                if (seenOther) return false;
-                seenOther = true;
-            }
-            return true;
-        })
-        .sort(function (a, b) { return a.name.localeCompare(b.name); });
-
-    window._saProjectList = filteredProjects;
+    activeEmps = activeEmps.sort(function (a, b) { return a.name.localeCompare(b.name); });
 
     // Employee checklist
     var checkboxes = activeEmps.map(function (e) {
@@ -313,11 +354,6 @@ function renderSAPrint() {
             + '</label>';
     }).join('');
 
-    // Project options for per-row dropdown
-    var projOpts = (window._saProjectList || []).map(function (p) {
-        return '<option value="' + p.id + '">' + esc(p.name) + '</option>';
-    }).join('');
-
     // Work Hours rows
     var hourInputRows = activeEmps.map(function (e, idx) {
         var searchText = (e.name + ' ' + (e.nric || '') + ' ' + (e.company || '')).toLowerCase();
@@ -325,7 +361,7 @@ function renderSAPrint() {
             var c = SA_RATE_COLORS[r.name] || '#6b7280';
             return '<td style="padding:4px 6px;text-align:center">'
                 + '<input type="number" class="sa-hours-input" id="sa-hours-' + e.id + '-' + r.name + '" '
-                + 'placeholder="—" min="0" max="24" step="0.25z" value="" '
+                + 'placeholder="—" min="0" max="24" step="0.5" value="" '
                 + 'oninput="saCalcTotals()" '
                 + 'style="width:65px;padding:4px 6px;font-size:.82rem;text-align:center;border-color:' + c + '88;font-family:var(--font-m)">'
                 + '</td>';
@@ -338,21 +374,13 @@ function renderSAPrint() {
             + '<td style="padding:4px 6px">'
             + saEmpSiteDropdownHtml(e.id, e.site_id || 0)
             + '</td>'
-            // Project dropdown
-            + '<td style="padding:4px 6px"><select class="sa-row-project" id="sa-proj-' + e.id + '" '
-            + 'style="width:110px;padding:3px 4px;font-size:.78rem;border-radius:6px" onchange="saAutoPreview()">'
-            + '<option value="">—</option>' + projOpts + '</select></td>'
-            // Clock In (friendly selects)
             + '<td style="padding:4px 6px;text-align:center">' + saTimeSelectsHtml(e.id, 'in') + '</td>'
-            // Clock Out (friendly selects)
             + '<td style="padding:4px 6px;text-align:center">' + saTimeSelectsHtml(e.id, 'out') + '</td>'
-            // Duration
             + '<td style="padding:6px 8px;text-align:center;font-family:var(--font-m);font-size:.82rem;font-weight:700;color:var(--main-text2)" id="sa-duration-' + e.id + '">—</td>'
             + hourInputs
             + '</tr>';
     }).join('');
 
-    // Rate headers + totals
     var rateHeadersHtml = SA_DB.rates.map(function (r) {
         var c = SA_RATE_COLORS[r.name] || '#6b7280';
         return '<th style="background:' + c + '22;color:' + c + ';text-align:center;font-size:.78rem;min-width:80px">'
@@ -378,19 +406,10 @@ function renderSAPrint() {
         + '<h3 style="margin:0 0 16px;font-size:.95rem;font-family:var(--font-d)">Sheet Information (Optional)</h3>'
         + '<div class="sa-form-grid">'
         + '<div class="field"><label>Title</label><input class="input" id="sa-print-title" placeholder="e.g. Safety Toolbox Meeting" oninput="saAutoPreview()"></div>'
-        + '<div class="field" style="position:relative">'
-        + '<label>For Project</label>'
-        + '<input class="input" id="sa-print-project-search" placeholder="Search or click to select..." autocomplete="off" '
-        + 'oninput="saClearProjectIfTyping();saFilterProjectDropdown();saAutoPreview()" onfocus="saFilterProjectDropdown()">'
-        + '<input type="hidden" id="sa-print-project">'
-        + '<div id="sa-project-dropdown" style="display:none;position:absolute;top:100%;left:0;right:0;z-index:50;'
-        + 'background:var(--main-surface);border:1px solid var(--main-border);border-radius:8px;'
-        + 'max-height:220px;overflow-y:auto;margin-top:4px;box-shadow:0 4px 12px rgba(0,0,0,.15)"></div>'
-        + '</div>'
         + '<div class="field sa-ios-date-field"><label>Date &amp; Time</label><input class="input" id="sa-print-datetime" type="date" value="' + todayDate + '" onchange="saLoadHoursForDate()"></div>'
         + '<div class="field"><label>Place</label><input class="input" id="sa-print-place" placeholder="e.g. Site Store Room" oninput="saAutoPreview()"></div>'
-        + '<div class="field" style="grid-column:1/-1"><label>Conducted / Chaired by</label><input class="input" id="sa-print-conducted" placeholder="e.g. Ahmad bin Hassan" oninput="saAutoPreview()"></div>'
-        + (currentUser && currentUser.role === 'admin'
+        + '<div class="field"><label>Conducted / Chaired by</label><input class="input" id="sa-print-conducted" placeholder="e.g. Ahmad bin Hassan" oninput="saAutoPreview()"></div>'
+        + (currentUser && (currentUser.role === 'admin' || currentUser.role === 'site_admin')
             ? '<div class="field"><label>Filter by Site Project</label><select class="input" id="sa-print-site" onchange="saFilterBySite()">'
             + '<option value="">All Site Projects</option>' + saGetSiteOptions(0) + '</select></div>'
             : '')
@@ -400,7 +419,6 @@ function renderSAPrint() {
         + '<label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="radio" name="sa-print-mode" value="all" checked onchange="saTogglePrintMode();SA_hoursPage=0;saUpdateHoursVisibility();saAutoPreview()" style="accent-color:var(--accent)"><span style="font-size:.85rem;font-weight:600">All Employees</span></label>'
         + '<label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="radio" name="sa-print-mode" value="selected" onchange="saTogglePrintMode();SA_hoursPage=0;saUpdateHoursVisibility();saAutoPreview()" style="accent-color:var(--accent)"><span style="font-size:.85rem;font-weight:600">Selected</span></label>'
         + '</div>'
-        // ← Bulk Time Section
         + '<div style="display:flex;gap:16px;align-items:center;margin-bottom:16px;flex-wrap:wrap;padding:12px 16px;background:var(--main-bg);border:1px solid var(--main-border);border-radius:8px">'
         + '<span style="font-size:.82rem;font-weight:600;color:var(--main-text2);white-space:nowrap">Bulk Clock:</span>'
         + '<div style="display:flex;align-items:center;gap:4px"><span style="font-size:.75rem;color:var(--main-text3);font-weight:600">IN</span>' + saTimeSelectsHtml(0, 'in') + '</div>'
@@ -408,7 +426,7 @@ function renderSAPrint() {
         + '<button class="btn btn-blue" onclick="saApplyBulkTime()" style="font-size:.82rem;padding:6px 14px">⚡ Apply to Selected</button>'
         + '</div>'
         + '<div id="sa-emp-checklist" style="display:none">'
-        + (currentUser && currentUser.role === 'admin'
+        + (currentUser && (currentUser.role === 'admin' || currentUser.role === 'site_admin')
             ? '<div style="display:flex;gap:8px;margin-bottom:8px">'
             + '<input type="text" class="input" id="sa-emp-checklist-search" placeholder="Search employee name or company..." oninput="saFilterEmpChecklist()" style="flex:1">'
             + '<select class="input" id="sa-emp-checklist-site" onchange="saFilterEmpChecklist()" style="width:160px">'
@@ -422,7 +440,7 @@ function renderSAPrint() {
         + '</div>'
         + '</div>'
 
-        // ── 2. Work Hours ──
+        // ── 2. Work Hours（去掉 Project 列）──
         + '<div class="pt-anim-table" style="background:var(--main-surface);border:1px solid var(--main-border);border-radius:var(--radius);padding:20px;margin-bottom:20px">'
         + '<h3 style="margin:0 0 16px;font-size:.95rem;font-family:var(--font-d)">Work Hours</h3>'
         + '<div style="display:flex;gap:12px;align-items:center;margin-bottom:12px;flex-wrap:wrap">'
@@ -437,7 +455,6 @@ function renderSAPrint() {
         + '<th style="padding:8px;text-align:left">NRIC/Passport</th>'
         + '<th style="padding:8px;text-align:left">Company</th>'
         + '<th style="padding:8px;text-align:left">Site Project</th>'
-        + '<th style="padding:8px;text-align:left">Project</th>'
         + '<th style="padding:8px;text-align:center">Clock In</th>'
         + '<th style="padding:8px;text-align:center">Clock Out</th>'
         + '<th style="padding:8px;text-align:center">Duration</th>'
@@ -445,7 +462,7 @@ function renderSAPrint() {
         + '</tr></thead>'
         + '<tbody>' + hourInputRows + '</tbody>'
         + '<tfoot><tr style="border-top:2px solid var(--main-border);font-weight:700">'
-        + '<td colspan="9" style="padding:8px;text-align:right;font-size:.85rem">Total Hours &rarr;</td>'
+        + '<td colspan="8" style="padding:8px;text-align:right;font-size:.85rem">Total Hours &rarr;</td>'
         + rateTotalsHtml
         + '</tr></tfoot>'
         + '</table></div>'
@@ -468,7 +485,6 @@ function renderSAPrint() {
         + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px" class="sa-no-print">'
         + '<h3 style="margin:0;font-size:.95rem;font-family:var(--font-d)">Preview</h3>'
         + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
-        // ← Tabs
         + '<div style="display:flex;border:1px solid var(--main-border);border-radius:8px;overflow:hidden">'
         + '<button id="sa-tab-nohours" class="btn" onclick="saSwitchPreview(\'nohours\')" '
         + 'style="padding:6px 14px;font-size:.82rem;border-radius:0;border:none;cursor:pointer;font-weight:600">📋 Attendance List</button>'
@@ -485,8 +501,6 @@ function renderSAPrint() {
         + '</div>'
 
         + '</div>';
-
-    document.addEventListener('click', saCloseProjectDropdownOutside);
 
     saCalcTotals();
     saUpdateHoursVisibility();
@@ -748,16 +762,6 @@ function saCalcDuration(empId) {
     saCalcTotals();
 }
 
-// ── NEW: Apply Sheet Info project to all rows ──
-function saApplyProjectToAll() {
-    var projId = document.getElementById('sa-print-project') ? document.getElementById('sa-print-project').value : '';
-    if (!projId) return;
-    document.querySelectorAll('.sa-emp-row-hr').forEach(function (row) {
-        var sel = row.querySelector('.sa-row-project');
-        if (sel) sel.value = projId;
-    });
-}
-
 function saSaveWorkRecords() {
     var dateEl = document.getElementById('sa-print-datetime');
     var date = dateEl ? dateEl.value : '';
@@ -785,9 +789,6 @@ function saSaveWorkRecords() {
                 }
             }
         }
-
-        var projSel = row.querySelector('.sa-row-project');
-        var rowProjId = projSel ? parseInt(projSel.value) || 0 : 0;
 
         var inH = document.getElementById('sa-in-h-' + empId);
         var inM = document.getElementById('sa-in-m-' + empId);
@@ -821,7 +822,6 @@ function saSaveWorkRecords() {
                     hours: hours,
                     rateType: r.name,
                     multiplier: r.multiplier,
-                    projectId: rowProjId,
                     clockIn: clockIn,
                     clockOut: clockOut,
                     duration: duration
@@ -898,7 +898,6 @@ function saLoadHoursForDate() {
     document.querySelectorAll('[id^="sa-in-m-"]').forEach(function (s) { s.value = ''; });
     document.querySelectorAll('[id^="sa-out-h-"]').forEach(function (s) { s.value = ''; });
     document.querySelectorAll('[id^="sa-out-m-"]').forEach(function (s) { s.value = ''; });
-    document.querySelectorAll('.sa-row-project').forEach(function (sel) { sel.value = ''; });
     document.querySelectorAll('[id^="sa-duration-"]').forEach(function (el) {
         if (el.tagName === 'TD') el.textContent = '—';
     });
@@ -943,9 +942,6 @@ function saLoadHoursForDate() {
                         if (oa) oa.value = p[1].toUpperCase();
                     }
                 }
-
-                var projSel = document.getElementById('sa-proj-' + rec.employeeId);
-                if (projSel && rec.projectId) projSel.value = rec.projectId;
 
                 var siteSel = document.getElementById('sa-site-' + rec.employeeId);
                 if (siteSel && rec.siteId) siteSel.value = rec.siteId;
@@ -998,49 +994,6 @@ function saFilterBySite() {
     saAutoPreview();
 }
 
-// ── Project dropdown ──
-function saFilterProjectDropdown() {
-    var searchEl = document.getElementById('sa-print-project-search');
-    var dropdownEl = document.getElementById('sa-project-dropdown');
-    if (!searchEl || !dropdownEl) return;
-
-    var typed = searchEl.value.trim().toLowerCase();
-    var list = window._saProjectList || [];
-    var matches = typed
-        ? list.filter(function (p) { return p.name.toLowerCase().indexOf(typed) !== -1; })
-        : list;
-
-    if (!matches.length) {
-        dropdownEl.innerHTML = '<div style="padding:10px 12px;font-size:.82rem;color:var(--main-text3)">No matches</div>';
-    } else {
-        dropdownEl.innerHTML = matches.map(function (p) {
-            return '<div class="sa-project-option" style="padding:8px 12px;font-size:.85rem;cursor:pointer" '
-                + 'onmouseover="this.style.background=\'var(--main-bg)\'" onmouseout="this.style.background=\'\'" '
-                + 'onmousedown="event.preventDefault();saSelectProject(' + p.id + ', \'' + esc(p.name).replace(/'/g, "\\'") + '\')">'
-                + esc(p.name) + '</div>';
-        }).join('');
-    }
-    dropdownEl.style.display = '';
-}
-
-function saSelectProject(id, name) {
-    var searchEl = document.getElementById('sa-print-project-search');
-    var hiddenEl = document.getElementById('sa-print-project');
-    var dropdownEl = document.getElementById('sa-project-dropdown');
-    if (searchEl) searchEl.value = name;
-    if (hiddenEl) hiddenEl.value = id;
-    if (dropdownEl) dropdownEl.style.display = 'none';
-    saApplyProjectToAll();
-    saAutoPreview();
-}
-
-function saCloseProjectDropdownOutside(e) {
-    var dropdownEl = document.getElementById('sa-project-dropdown');
-    var searchEl = document.getElementById('sa-print-project-search');
-    if (!dropdownEl || !searchEl) return;
-    if (e.target === searchEl || dropdownEl.contains(e.target)) return;
-    dropdownEl.style.display = 'none';
-}
 
 function saTogglePrintMode() {
     var mode = 'all';
@@ -1062,25 +1015,6 @@ function saAutoPreview() {
     _saAutoPreviewTimer = setTimeout(function () { saPreviewPrint(); }, 200);
 }
 
-function saClearProjectIfTyping() {
-    var searchEl = document.getElementById('sa-print-project-search');
-    var hiddenEl = document.getElementById('sa-print-project');
-    if (!searchEl || !hiddenEl) return;
-    if (!searchEl.value.trim()) {
-        hiddenEl.value = '';
-    } else {
-        var selectedId = hiddenEl.value;
-        if (selectedId) {
-            var proj = null;
-            for (var i = 0; i < SA_DB.projects.length; i++) {
-                if (SA_DB.projects[i].id === parseInt(selectedId)) { proj = SA_DB.projects[i]; break; }
-            }
-            if (!proj || proj.name.toLowerCase().indexOf(searchEl.value.trim().toLowerCase()) === -1) {
-                hiddenEl.value = '';
-            }
-        }
-    }
-}
 
 // ── 3-Part Time Input: Hour : Minute AM/PM (type + dropdown) ──
 function saTimeSelectsHtml(empId, prefix) {
@@ -1120,13 +1054,13 @@ function saTimeSelectsHtml(empId, prefix) {
 }
 
 function saEmpSiteDropdownHtml(empId, selectedSiteId) {
-    var mySid = currentUser && currentUser.role === 'site_admin' ? (currentUser.siteId || 0) : 0;
+    var mySids = currentUser && currentUser.role === 'site_admin' ? saMySiteIds() : [];
 
     // ← site_admin：只显示自己的 site，不能改
-    if (mySid) {
-        var mySiteName = saGetSiteName(mySid) || '—';
-        return '<input type="hidden" class="sa-row-site" id="sa-site-' + empId + '" value="' + mySid + '">'
-            + '<span style="font-size:.78rem;color:var(--main-text2)">' + esc(mySiteName) + '</span>';
+    if (mySids.length) {
+        var permitted = saGetEmpSites(empId).filter(function(sid) { return mySids.indexOf(sid) !== -1; });
+        var optsForAdmin = permitted.map(function(sid) { return '<option value="' + sid + '"' + (sid === selectedSiteId ? ' selected' : '') + '>' + esc(saGetSiteName(sid)) + '</option>'; }).join('');
+        return '<select class="sa-row-site" id="sa-site-' + empId + '" style="width:100px;padding:3px 4px;font-size:.78rem;border-radius:6px">' + optsForAdmin + '</select>';
     }
 
     // ← admin：正常显示下拉框（过滤归档）
@@ -1446,20 +1380,6 @@ function saPreviewPrint() {
     var tEl = document.getElementById('sa-print-title');
     if (tEl) title = tEl.value;
 
-    var project = '';
-    var projId = '';
-    var hiddenEl = document.getElementById('sa-print-project');
-    var searchEl = document.getElementById('sa-print-project-search');
-    if (hiddenEl) projId = hiddenEl.value;
-    if (projId) {
-        for (var i = 0; i < SA_DB.projects.length; i++) {
-            if (SA_DB.projects[i].id === parseInt(projId)) { project = SA_DB.projects[i].name; break; }
-        }
-    }
-    if (!project && searchEl && searchEl.value.trim()) {
-        project = searchEl.value.trim();
-    }
-
     var dtRaw = '';
     var dtEl = document.getElementById('sa-print-datetime');
     if (dtEl) dtRaw = dtEl.value;
@@ -1489,7 +1409,7 @@ function saPreviewPrint() {
 
     window._saAllEmps = empsWithHours;
     window._saPrintMeta = {
-        title: title, project: project, datetime: datetime,
+        title: title, datetime: datetime,
         place: place, conducted: conducted
     };
     window._saCurrentPage = 0;
@@ -1533,7 +1453,6 @@ function saRenderPreviewPage(pageIndex) {
         tableHtml += '<table class="sa-print-info">';
         tableHtml += '<tr><th colspan="2" class="sa-pt-title">ATTENDANCE NAME LIST</th></tr>';
         tableHtml += '<tr><td class="sa-pt-label">Title</td><td class="sa-pt-value">' + esc(meta.title || '') + '</td></tr>';
-        tableHtml += '<tr><td class="sa-pt-label">For Project</td><td class="sa-pt-value">' + esc(meta.project || '') + '</td></tr>';
         tableHtml += '<tr><td class="sa-pt-label">Date &amp; Time</td><td class="sa-pt-value">' + esc(meta.datetime || '') + '</td></tr>';
         tableHtml += '<tr><td class="sa-pt-label">Place</td><td class="sa-pt-value">' + esc(meta.place || '') + '</td></tr>';
         tableHtml += '<tr><td class="sa-pt-label">Conducted/Chaired by</td><td class="sa-pt-value">' + esc(meta.conducted || '') + '</td></tr>';
@@ -1896,8 +1815,8 @@ function renderSARecords() {
     var isAdmin = currentUser && currentUser.role === 'admin';
 
     // site-admin 的 site 信息
-    var mySiteId = currentUser ? currentUser.siteId || 0 : 0;
-    var mySiteName = isAdmin ? '' : saGetSiteName(mySiteId);
+    var mySiteIds = saMySiteIds();
+    var mySiteName = isAdmin ? '' : mySiteIds.map(saGetSiteName).join(', ');
 
     el.innerHTML = ''
         + '<div class="app-header"><h2>Work Records</h2><div class="header-sub">'
@@ -1908,7 +1827,7 @@ function renderSARecords() {
         + '<h3 style="margin:0 0 14px;font-size:.9rem;font-family:var(--font-d)">Filter</h3>'
         + '<div class="sa-rec-filter-grid">'
         + '<div class="sa-rec-filter-item"><label>Month</label><input class="input" id="sa-rec-month" type="month" value="' + currentMonth + '" onchange="saLoadRecords()"></div>'
-        + '<div class="sa-rec-filter-item" style="flex:0 1 300px"><label>Search</label><input class="input" id="sa-rec-search" placeholder="Search name, company, site, project..." oninput="saQueueRecordsTable()"></div>'
+        + '<div class="sa-rec-filter-item" style="flex:0 1 300px"><label>Search</label><input class="input" id="sa-rec-search" placeholder="Search name, company, site..." oninput="saQueueRecordsTable()"></div>'
         + saRecDropdownHtml('emp', 'Employee')
         // admin → dropdown，site_admin → 锁定 label
         + (isAdmin
@@ -1933,11 +1852,11 @@ function renderSARecords() {
     var empOpts = SA_DB.employees.slice().sort(function (a, b) { return a.name.localeCompare(b.name); })
         .map(function (e) { return { value: e.id, label: e.name }; });
     var rateOpts = SA_DB.rates.map(function (r) { return { value: r.name, label: r.label }; });
-    var siteOpts = (SA_DB.sites || []).map(function (s) { return { value: s.id, label: s.name }; });
+    var siteOpts = saAccessibleSites().map(function (s) { return { value: s.id, label: s.name }; });
 
     saRecBuildMultiDropdown('emp', empOpts);
     saRecBuildMultiDropdown('rate', rateOpts);
-    if (isAdmin) saRecBuildMultiDropdown('site', siteOpts);
+    saRecBuildMultiDropdown('site', siteOpts);
 
     document.addEventListener('click', saRecCloseDropdownsOutside);
     saLoadRecords();
@@ -1974,12 +1893,6 @@ function saRecMonthInfo(value) {
     return { year: year, monthIndex: monthIndex, firstDate: days[0].date, lastDate: days[days.length - 1].date, days: days, label: monthNames[monthIndex] + ' ' + year };
 }
 
-function saRecProjectName(projectId) {
-    if (!projectId) return '';
-    var project = (SA_DB.projects || []).find(function (p) { return p.id === projectId; });
-    return project ? project.name : '';
-}
-
 function saLoadRecords() {
     var month = document.getElementById('sa-rec-month') ? document.getElementById('sa-rec-month').value : '';
     var monthInfo = saRecMonthInfo(month);
@@ -2009,31 +1922,56 @@ function saLoadRecords() {
 function saRenderRecordDetailsSection(from, to) {
     var section = document.getElementById('sa-record-details-section');
     if (!section) return;
+
+    var now = new Date();
+    var currentMonth = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+
     section.innerHTML = '<div class="pt-anim-head pt-anim-table" style="background:var(--main-surface);border:1px solid var(--main-border);border-radius:var(--radius);padding:16px 20px">'
         + '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px">'
         + '<div><h3 style="margin:0;font-size:.95rem;font-family:var(--font-d)">Detailed Records</h3><div style="font-size:.78rem;color:var(--main-text3);margin-top:3px">Daily projects, time entries, hours, and remarks</div></div>'
         + '<button class="btn btn-blue" onclick="saExportRecordDetails()">Export Detail</button>'
         + '</div>'
         + '<div style="display:flex;gap:12px;align-items:end;flex-wrap:wrap">'
-        + '<div class="sa-rec-filter-item sa-ios-date-field"><label>From</label><input class="input" id="sa-rec-detail-from" type="date" value="' + from + '" onchange="saLoadRecordDetails()"></div>'
-        + '<div class="sa-rec-filter-item sa-ios-date-field"><label>To</label><input class="input" id="sa-rec-detail-to" type="date" value="' + to + '" onchange="saLoadRecordDetails()"></div>'
+        + '<div class="sa-rec-filter-item"><label>Filter By</label><select class="input" id="sa-rec-detail-mode" onchange="saRecDetailToggleMode()">'
+            + '<option value="month">Month</option>'
+            + '<option value="range">Date Range</option>'
+            + '</select></div>'
+        + '<div class="sa-rec-filter-item" id="sa-rec-detail-month-wrap"><label>Month</label><input class="input" id="sa-rec-detail-month" type="month" value="' + currentMonth + '" onchange="saLoadRecordDetails()"></div>'
+        + '<div class="sa-rec-filter-item sa-ios-date-field" id="sa-rec-detail-from-wrap" style="display:none"><label>From</label><input class="input" id="sa-rec-detail-from" type="date" value="' + from + '" onchange="saLoadRecordDetails()"></div>'
+        + '<div class="sa-rec-filter-item sa-ios-date-field" id="sa-rec-detail-to-wrap" style="display:none"><label>To</label><input class="input" id="sa-rec-detail-to" type="date" value="' + to + '" onchange="saLoadRecordDetails()"></div>'
         + '</div>'
         + '<div id="sa-record-details-table" style="margin-top:16px"><div style="padding:20px;text-align:center;color:var(--main-text3)">Loading detailed records…</div></div></div>';
     saLoadRecordDetails();
 }
 
 function saLoadRecordDetails() {
-    var from = document.getElementById('sa-rec-detail-from');
-    var to = document.getElementById('sa-rec-detail-to');
+    var mode = document.getElementById('sa-rec-detail-mode') ? document.getElementById('sa-rec-detail-mode').value : 'month';
+    var from = '', to = '';
+
+    if (mode === 'month') {
+        var monthVal = document.getElementById('sa-rec-detail-month') ? document.getElementById('sa-rec-detail-month').value : '';
+        var range = saMonthToRange(monthVal);
+        from = range.from;
+        to = range.to;
+    } else {
+        var fromEl = document.getElementById('sa-rec-detail-from');
+        var toEl = document.getElementById('sa-rec-detail-to');
+        from = fromEl ? fromEl.value : '';
+        to = toEl ? toEl.value : '';
+    }
+
     var table = document.getElementById('sa-record-details-table');
-    if (!from || !to || !table) return;
-    if (!from.value || !to.value || from.value > to.value) {
+    if (!table) return;
+
+    if (!from || !to || from > to) {
         table.innerHTML = '<div style="padding:20px;text-align:center;color:var(--danger)">Choose a valid date range.</div>';
         return;
     }
-    var params = ['from=' + encodeURIComponent(from.value), 'to=' + encodeURIComponent(to.value)];
+
+    var params = ['from=' + encodeURIComponent(from), 'to=' + encodeURIComponent(to)];
     var selectedEmployees = saRecDropdownState.emp.selected;
     if (selectedEmployees.length === 1) params.push('employeeId=' + encodeURIComponent(selectedEmployees[0]));
+
     var requestId = ++saRecDetailRequestId;
     table.innerHTML = '<div style="padding:20px;text-align:center;color:var(--main-text3)">Loading detailed records…</div>';
     api('/site-attendance/work-records?' + params.join('&')).then(function (data) {
@@ -2053,16 +1991,17 @@ function saRenderRecordDetailsTable() {
     var search = (document.getElementById('sa-rec-search') ? document.getElementById('sa-rec-search').value || '' : '').trim().toLowerCase();
     var selectedEmployees = saRecDropdownState.emp.selected;
     var isAdmin = currentUser && currentUser.role === 'admin';
-    var selectedSites = isAdmin ? saRecDropdownState.site.selected.map(function (v) { return parseInt(v); }) : [currentUser ? currentUser.siteId || 0 : 0];
+    var selectedSites = saRecDropdownState.site.selected.map(function (v) { return parseInt(v); });
+    if (!selectedSites.length && !isAdmin) selectedSites = saMySiteIds();
 
     var groups = {};
     saRecDetailData.forEach(function (record) {
         var matchesEmployee = selectedEmployees.length === 0 || selectedEmployees.indexOf(String(record.employeeId)) !== -1;
         var matchesSite = selectedSites.length === 0 || selectedSites.indexOf(record.siteId || 0) !== -1;
-        var text = ((record.employeeName || '') + ' ' + saGetSiteName(record.siteId || 0) + ' ' + saRecProjectName(record.projectId) + ' ' + (record.date || '') + ' ' + (record.remark || '')).toLowerCase();
+        var text = ((record.employeeName || '') + ' ' + saGetSiteName(record.siteId || 0) + ' ' + (record.date || '') + ' ' + (record.remark || '')).toLowerCase();
         if (!matchesEmployee || !matchesSite || (search && text.indexOf(search) === -1)) return;
         var key = record.employeeId + '_' + record.date;
-        if (!groups[key]) groups[key] = { employeeName: record.employeeName, siteId: record.siteId, date: record.date, projectId: record.projectId, clockIn: record.clockIn || '', clockOut: record.clockOut || '', remark: record.remark || '', hours: {}, recordIds: {} };
+        if (!groups[key]) groups[key] = { employeeId: record.employeeId, employeeName: record.employeeName, siteId: record.siteId, date: record.date, clockIn: record.clockIn || '', clockOut: record.clockOut || '', remark: record.remark || '', hours: {}, recordIds: {} };
         groups[key].hours[record.rateType] = parseFloat(record.hours) || 0;
         groups[key].recordIds[record.rateType] = record.id;
     });
@@ -2075,10 +2014,21 @@ function saRenderRecordDetailsTable() {
         return;
     }
 
-    // ← Store for pagination
     saRecDetailRows = detailRows;
 
-    // ── Pagination ──
+    // ── 全部数据的 Grand Totals（不只是当前页）──
+    var grandRateHrs = {};
+    SA_DB.rates.forEach(function (r) { grandRateHrs[r.name] = 0; });
+    var grandTotal = 0, grandAmount = 0, grandCost = 0;
+    detailRows.forEach(function (g) {
+        SA_DB.rates.forEach(function (r) {
+            grandRateHrs[r.name] += (g.hours[r.name] || 0);
+        });
+        grandTotal += SA_DB.rates.reduce(function (s, r) { return s + (g.hours[r.name] || 0); }, 0);
+        grandAmount += saCalcTotalAmount(g.hours);
+        grandCost += saGetEmpRate(g.employeeId) * saCalcTotalAmount(g.hours);
+    });
+
     var totalPages = Math.ceil(detailRows.length / saRecDetailSize) || 1;
     if (saRecDetailPage > totalPages) saRecDetailPage = totalPages;
     if (saRecDetailPage < 1) saRecDetailPage = 1;
@@ -2093,17 +2043,23 @@ function saRenderRecordDetailsTable() {
             return '<td style="text-align:right;font-family:var(--font-m);color:' + (value ? (SA_RATE_COLORS[rate.name] || 'var(--main-text)') : 'var(--main-text3)') + '">' + (value ? value.toFixed(1) : '—') + '</td>';
         }).join('');
 
+        var totalAmount = saCalcTotalAmount(group.hours);
+        var empRate = saGetEmpRate(group.employeeId);
+        var totalCost = empRate * totalAmount;
+
         var recordIds = JSON.stringify(group.recordIds).replace(/"/g, '&quot;');
         return '<tr>'
             + '<td style="font-family:var(--font-m);color:var(--main-text3)">' + (start + index + 1) + '</td>'
             + '<td style="font-family:var(--font-m)">' + esc(group.date) + '</td>'
             + '<td style="font-weight:600">' + esc(group.employeeName) + '</td>'
             + '<td>' + esc(saGetSiteName(group.siteId || 0)) + '</td>'
-            + '<td>' + esc(saRecProjectName(group.projectId) || '—') + '</td>'
             + '<td style="text-align:center">' + esc(group.clockIn || '—') + '</td>'
             + '<td style="text-align:center">' + esc(group.clockOut || '—') + '</td>'
             + rateCells
             + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + total.toFixed(1) + '</td>'
+            + '<td style="text-align:right;font-family:var(--font-m);font-weight:600">' + totalAmount.toFixed(2) + '</td>'
+            + '<td style="text-align:right;font-family:var(--font-m)">' + empRate.toFixed(2) + '</td>'
+            + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + totalCost.toFixed(2) + '</td>'
             + '<td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(group.remark) + '">' + esc(group.remark || '—') + '</td>'
             + '<td><div class="actions-cell">'
             + '<button class="btn-icon" onclick="saEditRecordGroup(\'' + recordIds + '\')" title="Edit">&#9998;</button>'
@@ -2113,7 +2069,23 @@ function saRenderRecordDetailsTable() {
 
     var headers = SA_DB.rates.map(function (rate) { return '<th style="text-align:right">' + esc(SHORT[rate.name] || rate.label) + '</th>'; }).join('');
 
-    // ── Pagination bar ──
+    // ── Total Row（tfoot）──
+    var grandRateCells = SA_DB.rates.map(function (r) {
+        var c = SA_RATE_COLORS[r.name] || '#6b7280';
+        var v = grandRateHrs[r.name];
+        return '<td style="text-align:right;font-family:var(--font-m);font-weight:700;color:' + (v > 0 ? c : 'var(--main-text3)') + '">' + (v > 0 ? v.toFixed(1) : '—') + '</td>';
+    }).join('');
+
+    var totalRow = '<tfoot><tr style="border-top:2px solid var(--main-border);background:var(--main-bg);font-weight:700">'
+        + '<td colspan="6" style="text-align:right;padding:8px;font-size:.85rem">Total &rarr;</td>'
+        + grandRateCells
+        + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + grandTotal.toFixed(1) + '</td>'
+        + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + grandAmount.toFixed(2) + '</td>'
+        + '<td style="text-align:right;font-family:var(--font-m)">\u2014</td>'
+        + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + grandCost.toFixed(2) + '</td>'
+        + '<td colspan="2"></td>'
+        + '</tr></tfoot>';
+
     var pagHtml = '';
     if (typeof buildPagination === 'function' && detailRows.length > 0) {
         pagHtml = buildPagination(detailRows.length, saRecDetailPage, saRecDetailSize,
@@ -2122,7 +2094,7 @@ function saRenderRecordDetailsTable() {
 
     table.innerHTML = '<div class="crud-anim" style="background:var(--main-surface);border:1px solid var(--main-border);border-radius:var(--radius);padding:20px">'
         + '<div style="font-size:.8rem;color:var(--main-text3);margin-bottom:10px">' + detailRows.length + ' daily record' + (detailRows.length === 1 ? '' : 's') + '</div>'
-        + '<div class="table-wrap"><table><thead><tr><th>No</th><th>Date</th><th>Employee</th><th>Site</th><th>Project</th><th>Clock In</th><th>Clock Out</th>' + headers + '<th>Total Hrs</th><th>Remark</th><th>Actions</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+        + '<div class="table-wrap"><table><thead><tr><th>No</th><th>Date</th><th>Employee</th><th>Site Project</th><th>Clock In</th><th>Clock Out</th>' + headers + '<th>Total Hrs</th><th>Total Amount</th><th>Rate</th><th>Total Cost</th><th>Remark</th><th>Actions</th></tr></thead><tbody>' + rows + '</tbody>' + totalRow + '</table></div>'
         + pagHtml
         + '</div>';
 }
@@ -2145,7 +2117,22 @@ function saResetRecordsFilter() {
     saLoadRecordDetails();
 }
 
-   function saRenderRecordsTable() {
+function saGetEmpRate(empId) {
+    for (var i = 0; i < SA_DB.employees.length; i++) {
+        if (SA_DB.employees[i].id === empId) return parseFloat(SA_DB.employees[i].rate) || 0;
+    }
+    return 0;
+}
+
+function saCalcTotalAmount(hours) {
+    var total = 0;
+    SA_DB.rates.forEach(function (r) {
+        total += (parseFloat(hours[r.name]) || 0) * (parseFloat(r.multiplier) || 1);
+    });
+    return total;
+}
+
+function saRenderRecordsTable() {
     var container = document.getElementById('sa-records-table-area');
     if (!container) return;
 
@@ -2172,11 +2159,8 @@ function saResetRecordsFilter() {
     var isAdmin = currentUser && currentUser.role === 'admin';
 
     var selectedSites = [];
-    if (isAdmin) {
-        selectedSites = saRecDropdownState.site.selected.map(function (v) { return parseInt(v); });
-    } else {
-        selectedSites = [currentUser ? currentUser.siteId || 0 : 0];
-    }
+    selectedSites = saRecDropdownState.site.selected.map(function (v) { return parseInt(v); });
+    if (!selectedSites.length && !isAdmin) selectedSites = saMySiteIds();
 
     var selEmp = saRecDropdownState.emp.selected;
     var sourceData = saRecFilteredData.filter(function (r) {
@@ -2190,14 +2174,13 @@ function saResetRecordsFilter() {
         if (!groups[key]) {
             groups[key] = {
                 employeeId: r.employeeId, employeeName: r.employeeName,
-                siteId: r.siteId, date: r.date, projectId: r.projectId,
+                siteId: r.siteId, date: r.date,
                 clockIn: r.clockIn || '', clockOut: r.clockOut || '',
                 hours: {}, totalHours: 0, totalAmount: 0,
                 recordIds: {}, remark: r.remark || ''
             };
         }
 
-        if (r.projectId) groups[key].projectId = r.projectId;
         if (r.siteId) groups[key].siteId = r.siteId;
         if (r.clockIn) groups[key].clockIn = r.clockIn;
         if (r.clockOut) groups[key].clockOut = r.clockOut;
@@ -2210,14 +2193,6 @@ function saResetRecordsFilter() {
 
     var allGroups = Object.keys(groups).map(function (k) { return groups[k]; });
     var monthInfo = saRecMonthInfo(document.getElementById('sa-rec-month') ? document.getElementById('sa-rec-month').value : '');
-
-    // Build a map: employeeId → set of project names (from this month's records)
-    var empProjectNames = {};
-    allGroups.forEach(function (grp) {
-        if (!empProjectNames[grp.employeeId]) empProjectNames[grp.employeeId] = [];
-        var pname = saRecProjectName(grp.projectId);
-        if (pname) empProjectNames[grp.employeeId].push(pname.toLowerCase());
-    });
 
     var employeeMap = {};
     SA_DB.employees.forEach(function (e) {
@@ -2234,8 +2209,7 @@ function saResetRecordsFilter() {
 
     var data = Object.keys(employeeMap).map(function (key) { return employeeMap[key]; }).filter(function (g) {
         var searchText = ((g.employeeName || '') + ' ' + saGetEmpSiteNames(g.employeeId) + ' ' + (g.company || '')).toLowerCase();
-        var projNames = (empProjectNames[g.employeeId] || []).join(' ');
-        var matchText = !typed || searchText.indexOf(typed) !== -1 || projNames.indexOf(typed) !== -1;
+        var matchText = !typed || searchText.indexOf(typed) !== -1;
         var empSites = saGetEmpSites(g.employeeId);
         var matchSite = selectedSites.length === 0 || selectedSites.some(function (sid) {
             return empSites.indexOf(sid) !== -1;
@@ -2300,13 +2274,19 @@ function saResetRecordsFilter() {
             grandTotal += rateTotals[rate.name];
         });
 
+        var totalAmount = saCalcTotalAmount(rateTotals);
+        var empRate = saGetEmpRate(employee.employeeId);
+        var totalCost = empRate * totalAmount;
+
         var rateTotalCells = SA_DB.rates.map(function (r) {
             var c = SA_RATE_COLORS[r.name] || '#6b7280';
             var v = rateTotals[r.name];
             return '<td rowspan="' + SA_DB.rates.length + '" class="sa-cell-total" style="text-align:right;font-family:var(--font-m);font-weight:700;position:static;vertical-align:middle;color:' + (v > 0 ? c : 'var(--main-text3)') + '">' + (v > 0 ? v.toFixed(1) : '—') + '</td>';
         }).join('');
-        rateTotalCells += '<td rowspan="' + SA_DB.rates.length + '" class="sa-cell-total" style="text-align:right;font-family:var(--font-m);font-weight:700;font-size:.9rem;position:static;vertical-align:middle;padding-right:16px">' + grandTotal.toFixed(1) + '</td>';
-
+        rateTotalCells += '<td rowspan="' + SA_DB.rates.length + '" class="sa-cell-total" style="text-align:right;font-family:var(--font-m);font-weight:700;font-size:.9rem;position:static;vertical-align:middle">' + grandTotal.toFixed(1) + '</td>';
+        rateTotalCells += '<td rowspan="' + SA_DB.rates.length + '" class="sa-cell-total" style="text-align:right;font-family:var(--font-m);font-weight:600;position:static;vertical-align:middle">' + totalAmount.toFixed(2) + '</td>';
+        rateTotalCells += '<td rowspan="' + SA_DB.rates.length + '" class="sa-cell-total" style="text-align:right;font-family:var(--font-m);position:static;vertical-align:middle">' + empRate.toFixed(2) + '</td>';
+        rateTotalCells += '<td rowspan="' + SA_DB.rates.length + '" class="sa-cell-total" style="text-align:right;font-family:var(--font-m);font-weight:700;font-size:.9rem;position:static;vertical-align:middle;padding-right:16px">' + totalCost.toFixed(2) + '</td>';
         return SA_DB.rates.map(function (rate, rateIndex) {
             var dayCells = monthInfo.days.map(function (day) {
                 var group = groupMap[employee.employeeId + '_' + day.date];
@@ -2364,7 +2344,11 @@ function saResetRecordsFilter() {
         + '<div class="table-wrap"><table class="sa-matrix-table"><thead><tr><th style="width:45px">No</th><th>Employee</th><th style="min-width:42px">Hours</th>'
         + dayHeaders
         + rateTotalHeaders
-        + '<th style="text-align:right;min-width:65px;position:static;padding-right:16px">Total</th>'
+        + '<th style="text-align:right;min-width:65px;position:static">Total</th>'
+        + '<th style="text-align:right;min-width:80px;position:static">Total Amount</th>'
+        + '<th style="text-align:right;min-width:55px;position:static">Rate</th>'
+        + '<th style="text-align:right;min-width:80px;position:static;padding-right:16px">Total Cost</th>'
+        + '</tr></thead><tbody>'
         + '</tr></thead><tbody>'
         + rows + '</tbody></table></div>'
         + pagHtml
@@ -2392,7 +2376,7 @@ function saEditRecordGroup(recIdsJson) {
         if (!g && recIds[r.rateType] === r.id) {
             g = {
                 employeeId: r.employeeId, employeeName: r.employeeName,
-                date: r.date, siteId: r.siteId || 0, projectId: r.projectId || 0,
+                date: r.date, siteId: r.siteId || 0,
                 clockIn: r.clockIn || '', clockOut: r.clockOut || '',
                 remark: r.remark || ''
             };
@@ -2401,34 +2385,17 @@ function saEditRecordGroup(recIdsJson) {
     if (!g) return;
 
     _saEditDate = g.date;
+    _saEditSiteId = g.siteId || 0;
 
-    // ── Project dropdown (same filter as print sheet) ──
-    var projList = window._saProjectList || [];
-    if (!projList.length && SA_DB.projects && SA_DB.scopes) {
-        var targetNames = ['project'];
-        var allowedCategoryIds = (SA_DB.scopes || [])
-            .filter(function (s) {
-                var n = (s.name || '').trim().toLowerCase();
-                return targetNames.indexOf(n) !== -1;
-            })
-            .map(function (s) { return s.id; });
-        var seenOther = false;
-        projList = SA_DB.projects
-            .filter(function (p) { return allowedCategoryIds.indexOf(p.categoryId) !== -1; })
-            .filter(function (p) {
-                if (p.name.trim().toLowerCase() === 'other') {
-                    if (seenOther) return false;
-                    seenOther = true;
-                }
-                return true;
-            })
-            .sort(function (a, b) { return a.name.localeCompare(b.name); });
-    }
-    var projOpts = '<option value="">—</option>';
-    projList.forEach(function (p) {
-        projOpts += '<option value="' + p.id + '"' + (p.id === g.projectId ? ' selected' : '') + '>' + esc(p.name) + '</option>';
-    });
-    var projField = '<div class="field"><label>Project</label><select class="input" id="sa-edit-project">' + projOpts + '</select></div>';
+    // ← Site 下拉框
+    var siteOptions = saAccessibleSites().map(function (s) {
+        return '<option value="' + s.id + '"' + (s.id === g.siteId ? ' selected' : '') + '>' + esc(s.name) + '</option>';
+    }).join('');
+    var siteHtml = '<div class="field" style="margin-bottom:16px"><label>Site Project</label>'
+        + '<select class="input" id="sa-edit-site-id">'
+        + '<option value="0">— Select Site —</option>'
+        + siteOptions
+        + '</select></div>';
 
     var rateInputs = SA_DB.rates.map(function (r) {
         var recId = recIds[r.name];
@@ -2482,12 +2449,12 @@ function saEditRecordGroup(recIdsJson) {
     showModal(
         '<h3>Edit Record</h3>'
         + '<p style="font-size:.85rem;color:var(--main-text2);margin-bottom:16px">' + esc(g.employeeName) + ' — ' + esc(g.date) + '</p>'
-        // ← Project only (site follows employee)
-        + '<div style="margin-bottom:16px">' + projField + '</div>'
+        + '<div class="field" style="margin-bottom:16px"><label>Date</label><input class="input" id="sa-edit-date" type="date" value="' + esc(g.date) + '"></div>'
         + '<div style="display:flex;gap:16px;margin-bottom:16px;flex-wrap:wrap">'
         + '<div><label style="font-size:.75rem;color:var(--main-text3);display:block;margin-bottom:4px">Clock In</label>' + timeHtml('in', ci.h, ci.m, ci.ap) + '</div>'
         + '<div><label style="font-size:.75rem;color:var(--main-text3);display:block;margin-bottom:4px">Clock Out</label>' + timeHtml('out', co.h, co.m, co.ap) + '</div>'
         + '</div>'
+        + siteHtml
         + '<h4 style="margin:0 0 10px;font-size:.85rem;font-family:var(--font-d)">Hours</h4>'
         + rateInputs
         + '<div class="field"><label>Remark</label><textarea class="input" id="sa-rec-edit-remark" rows="2">' + esc(g.remark || '') + '</textarea></div>'
@@ -2576,10 +2543,10 @@ function saSaveRecordGroup() {
     if (!recIds) return;
     var errEl = document.getElementById('sa-rec-edit-error');
     var remark = document.getElementById('sa-rec-edit-remark').value.trim();
-
-    // ← Project only
-    var projEl = document.getElementById('sa-edit-project');
-    var projectId = projEl ? parseInt(projEl.value) || 0 : 0;
+    var siteSelect = document.getElementById('sa-edit-site-id');
+    var editSiteId = siteSelect ? parseInt(siteSelect.value) || 0 : (_saEditSiteId || 0);
+    var dateInput = document.getElementById('sa-edit-date');
+    var editDate = dateInput && dateInput.value ? dateInput.value : _saEditDate;
 
     var inH = document.getElementById('sa-edit-in-h');
     var inM = document.getElementById('sa-edit-in-m');
@@ -2612,7 +2579,8 @@ function saSaveRecordGroup() {
                     hours: hours, multiplier: r.multiplier,
                     remark: remark,
                     clockIn: clockIn, clockOut: clockOut,
-                    projectId: projectId
+                    siteId: editSiteId,
+                    date: editDate
                 }
             })
         );
@@ -2689,8 +2657,8 @@ function saExportRecords() {
         if (g.siteId) usedSites[g.siteId] = true;
     });
 
-    var headerWeekdays = ['No', 'Employee', 'Hours'].concat(info.days.map(function (day) { return day.weekday; }), ['Normal', 'OT', 'Sunday', 'Public Holiday', 'Total']);
-    var headerDays = ['', '', ''].concat(info.days.map(function (day) { return day.number; }), ['', '', '', '', '']);
+    var headerWeekdays = ['No', 'Employee', 'Hours'].concat(info.days.map(function (day) { return day.weekday; }), ['Normal', 'OT', 'Sunday', 'Public Holiday', 'Total', 'Total Amount', 'Rate', 'Total Cost']);
+    var headerDays = ['', '', ''].concat(info.days.map(function (day) { return day.number; }), ['', '', '', '', '', '', '', '']);
 
     // ← 标题 + legend + 空行 + header（legend 放上面）
     var rows = [
@@ -2704,6 +2672,20 @@ function saExportRecords() {
     ];
 
     employees.forEach(function (employee, employeeIndex) {
+        var empRateTotals = {};
+        SA_DB.rates.forEach(function(r) { empRateTotals[r.name] = 0; });
+        info.days.forEach(function (day) {
+            var g = groupMap[employee.employeeId + '_' + day.date];
+            if (g) {
+                SA_DB.rates.forEach(function(r) {
+                    empRateTotals[r.name] += (g.hours[r.name] || 0);
+                });
+            }
+        });
+        var empTotalAmount = saCalcTotalAmount(empRateTotals);
+        var empRateVal = saGetEmpRate(employee.employeeId);
+        var empTotalCost = empRateVal * empTotalAmount;
+
         SA_DB.rates.forEach(function (rate, rateIndex) {
             var row = [rateIndex === 0 ? employeeIndex + 1 : '', rateIndex === 0 ? employee.employeeName : '', SHORT[rate.name] || rate.label];
             var totals = {};
@@ -2716,13 +2698,20 @@ function saExportRecords() {
             });
             SA_DB.rates.forEach(function (summaryRate) { row.push(totals[summaryRate.name] || ''); });
             row.push(totals[rate.name] || '');
+            if (rateIndex === 0) {
+                row.push(empTotalAmount.toFixed(2));
+                row.push(empRateVal.toFixed(2));
+                row.push(empTotalCost.toFixed(2));
+            } else {
+                row.push('', '', '');
+            }
             rows.push(row);
         });
     });
 
     var wb = XLSX.utils.book_new();
     var ws = XLSX.utils.aoa_to_sheet(rows);
-    var lastColumn = 2 + info.days.length + SA_DB.rates.length + 1;
+    var lastColumn = 2 + info.days.length + SA_DB.rates.length + 1 + 3;
 
     // ← Legend 色块放 row 3
     var legendRow = 3;
@@ -2759,7 +2748,7 @@ function saExportRecords() {
     }
 
     ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: lastColumn } }];
-    ws['!cols'] = [{ wch: 5 }, { wch: 24 }, { wch: 14 }].concat(info.days.map(function () { return { wch: 6 }; }), SA_DB.rates.map(function () { return { wch: 14 }; }), [{ wch: 11 }]);
+    ws['!cols'] = [{ wch: 5 }, { wch: 24 }, { wch: 14 }].concat(info.days.map(function () { return { wch: 6 }; }), SA_DB.rates.map(function () { return { wch: 14 }; }), [{ wch: 11 }, { wch: 13 }, { wch: 8 }, { wch: 13 }]);
     ws['!rows'] = [{ hpt: 24 }, { hpt: 18 }, { hpt: 18 }, { hpt: 18 }, { hpt: 8 }, { hpt: 18 }, { hpt: 18 }];
     ws['!freeze'] = { xSplit: 3, ySplit: 7 };
 
@@ -2816,17 +2805,32 @@ function saExportRecordDetails() {
     if (!saRecDetailRows || !saRecDetailRows.length) { alert('No detailed records to export'); return; }
     if (typeof XLSX === 'undefined') { alert('Excel library not loaded'); return; }
 
-    var fromEl = document.getElementById('sa-rec-detail-from');
-    var toEl = document.getElementById('sa-rec-detail-to');
-    var fromVal = fromEl ? fromEl.value : '';
-    var toVal = toEl ? toEl.value : '';
+    var detailMode = document.getElementById('sa-rec-detail-mode') ? document.getElementById('sa-rec-detail-mode').value : 'month';
+    var fromVal = '', toVal = '', monthLabel = '';
+    if (detailMode === 'month') {
+        var monthVal = document.getElementById('sa-rec-detail-month') ? document.getElementById('sa-rec-detail-month').value : '';
+        var range = saMonthToRange(monthVal);
+        fromVal = range.from;
+        toVal = range.to;
+        if (monthVal) {
+            var mp = monthVal.split('-');
+            var monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+            monthLabel = monthNames[parseInt(mp[1], 10) - 1] + ' ' + mp[0];
+        }
+    } else {
+        fromVal = document.getElementById('sa-rec-detail-from') ? document.getElementById('sa-rec-detail-from').value : '';
+        toVal = document.getElementById('sa-rec-detail-to') ? document.getElementById('sa-rec-detail-to').value : '';
+    }
 
     // Header
-    var header = ['No', 'Date', 'Employee', 'Site', 'Project', 'Clock In', 'Clock Out'];
+    var header = ['No', 'Date', 'Employee', 'Site Project', 'Clock In', 'Clock Out'];
     SA_DB.rates.forEach(function (r) { header.push(SHORT[r.name] || r.label); });
-    header.push('Total Hrs', 'Remark');
+    header.push('Total Hrs', 'Total Amount', 'Rate', 'Total Cost', 'Remark');
 
-    var rows = [['Detailed Work Records'], ['From', fromVal, 'To', toVal], [], header];
+    var dateInfo = detailMode === 'month'
+        ? ['Month', monthLabel || fromVal + ' ~ ' + toVal]
+        : ['From', fromVal, 'To', toVal];
+    var rows = [['Detailed Work Records'], dateInfo, [], header];
 
     saRecDetailRows.forEach(function (group, index) {
         var total = 0;
@@ -2835,7 +2839,6 @@ function saExportRecordDetails() {
             group.date,
             group.employeeName,
             saGetSiteName(group.siteId || 0),
-            saRecProjectName(group.projectId) || '—',
             group.clockIn || '—',
             group.clockOut || '—'
         ];
@@ -2845,6 +2848,11 @@ function saExportRecordDetails() {
             row.push(value || '');
         });
         row.push(total);
+        var totalAmount = saCalcTotalAmount(group.hours);
+        var empRate = saGetEmpRate(group.employeeId);
+        row.push(totalAmount.toFixed(2));
+        row.push(empRate.toFixed(2));
+        row.push((empRate * totalAmount).toFixed(2));
         row.push(group.remark || '');
         rows.push(row);
     });
@@ -2855,11 +2863,11 @@ function saExportRecordDetails() {
 
     ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: lastCol } }];
     ws['!cols'] = [
-        { wch: 5 }, { wch: 12 }, { wch: 20 }, { wch: 14 }, { wch: 18 },
+        { wch: 5 }, { wch: 12 }, { wch: 20 }, { wch: 14 },
         { wch: 10 }, { wch: 10 }
     ];
     SA_DB.rates.forEach(function () { ws['!cols'].push({ wch: 10 }); });
-    ws['!cols'].push({ wch: 10 }, { wch: 25 });
+    ws['!cols'].push({ wch: 10 }, { wch: 13 }, { wch: 8 }, { wch: 13 }, { wch: 25 });
 
     // Title style
     ws['A1'].s = { font: { bold: true, sz: 16, color: { rgb: '111827' } }, alignment: { horizontal: 'left', vertical: 'center' } };
@@ -2889,7 +2897,7 @@ function saExportRecordDetails() {
             var ref = XLSX.utils.encode_cell({ r: r, c: c });
             if (!ws[ref]) ws[ref] = { t: 's', v: '' };
             ws[ref].s = {
-                alignment: { horizontal: c >= 4 && c < 7 ? 'center' : 'left', vertical: 'center' },
+                alignment: { horizontal: c >= 4 && c < 6 ? 'center' : 'left', vertical: 'center' },
                 border: { bottom: { style: 'thin', color: { rgb: 'D1D5DB' } } }
             };
         }
@@ -2999,23 +3007,20 @@ function renderSAEmployees() {
     var statusEl = document.getElementById('sa-emp-status-filter');
     if (statusEl) statusVal = statusEl.value;
 
-    // ← Site filter
     var siteVal = '';
     var siteFilterEl = document.getElementById('sa-emp-site-filter');
     if (siteFilterEl) siteVal = siteFilterEl.value;
 
     var list = SA_DB.employees;
 
-    // ← site_admin 只看自己 site 的员工（插在这里，搜索/筛选之前）
     if (currentUser && currentUser.role === 'site_admin') {
-        var mySid = currentUser.siteId || 0;
+        var mySids = saMySiteIds();
         list = list.filter(function (e) {
             var empSites = saGetEmpSites(e.id);
-            return empSites.indexOf(mySid) !== -1;
+            return empSites.some(function(sid) { return mySids.indexOf(sid) !== -1; });
         });
     }
 
-    // ← Search all columns including site name
     if (searchVal) {
         list = list.filter(function (e) {
             var siteName = (saGetSiteName(e.site_id || 0) || '').toLowerCase();
@@ -3024,6 +3029,7 @@ function renderSAEmployees() {
                 || (e.company || '').toLowerCase().indexOf(searchVal) !== -1
                 || (e.phone || '').toLowerCase().indexOf(searchVal) !== -1
                 || (e.remark || '').toLowerCase().indexOf(searchVal) !== -1
+                || (e.worker_id || '').toLowerCase().indexOf(searchVal) !== -1
                 || siteName.indexOf(searchVal) !== -1;
         });
     }
@@ -3032,7 +3038,6 @@ function renderSAEmployees() {
         list = list.filter(function (e) { return e.status === statusVal; });
     }
 
-    // ← Filter by site dropdown
     if (siteVal && siteVal !== '0') {
         var sid = parseInt(siteVal) || 0;
         list = list.filter(function (e) {
@@ -3050,7 +3055,7 @@ function renderSAEmployees() {
 
     var rows = '';
     if (list.length === 0) {
-        rows = '<tr><td colspan="' + (currentUser && currentUser.role === 'site_admin' ? '8' : '9') + '" style="text-align:center;color:var(--main-text3);padding:30px">No employees found</td></tr>';
+        rows = '<tr><td colspan="11" style="text-align:center;color:var(--main-text3);padding:30px">No employees found</td></tr>';
     } else {
         rows = page.map(function (e, i) {
             var statusHtml = e.status === 'active'
@@ -3058,11 +3063,13 @@ function renderSAEmployees() {
                 : '<span style="color:var(--main-text3)">Inactive</span>';
             return '<tr>'
                 + '<td style="font-family:var(--font-m);color:var(--main-text3)">' + (start + i + 1) + '</td>'
+                + '<td style="font-family:var(--font-m)">' + esc(e.worker_id || '\u2014') + '</td>'
                 + '<td style="font-weight:600">' + esc(e.name) + '</td>'
                 + '<td style="font-family:var(--font-m)">' + esc(e.nric || '\u2014') + '</td>'
                 + '<td>' + esc(e.company || '\u2014') + '</td>'
-                + (currentUser && currentUser.role === 'site_admin' ? '' : '<td style="font-size:.78rem">' + esc(saGetEmpSiteNames(e.id)) + '</td>')
+                + '<td style="font-size:.78rem">' + esc(saGetEmpSiteNames(e.id)) + '</td>'
                 + '<td style="font-family:var(--font-m)">' + esc(e.phone || '\u2014') + '</td>'
+                + '<td style="font-family:var(--font-m)">' + (e.rate != null && e.rate !== '' ? parseFloat(e.rate).toFixed(2) : '\u2014') + '</td>'
                 + '<td style="font-size:.82rem;color:var(--main-text2)">' + esc(e.remark || '\u2014') + '</td>'
                 + '<td>' + statusHtml + '</td>'
                 + '<td><div class="actions-cell">'
@@ -3088,13 +3095,11 @@ function renderSAEmployees() {
         + '</div>'
         + '<div class="app-body">'
         + '<div class="' + animH.trim() + '" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px">'
-        + '<input type="text" class="input" id="sa-emp-search" placeholder="Search name, NRIC, company, phone, remark..." value="' + esc(searchVal) + '" oninput="saEmpCurrentPage=1;renderSAEmployees()" style="max-width:280px">'
-        // ← Site dropdown：site_admin 隐藏
-        + (currentUser && currentUser.role === 'site_admin' ? '' :
-           '<select class="input" id="sa-emp-site-filter" onchange="saEmpCurrentPage=1;renderSAEmployees()" style="width:150px">'
+        + '<input type="text" class="input" id="sa-emp-search" placeholder="Search name, worker ID, NRIC, company, phone, remark..." value="' + esc(searchVal) + '" oninput="saEmpCurrentPage=1;renderSAEmployees()" style="max-width:280px">'
+        + '<select class="input" id="sa-emp-site-filter" onchange="saEmpCurrentPage=1;renderSAEmployees()" style="width:150px">'
            + '<option value=""' + (siteVal ? '' : ' selected') + '>All Sites</option>'
            + saGetSiteOptions(0)
-           + '</select>')
+           + '</select>'
         + '<select class="input" id="sa-emp-status-filter" onchange="saEmpCurrentPage=1;renderSAEmployees()" style="width:130px">'
         + '<option value="all"' + (statusVal === 'all' ? ' selected' : '') + '>All Status</option>'
         + '<option value="active"' + (statusVal === 'active' ? ' selected' : '') + '>Active</option>'
@@ -3102,17 +3107,16 @@ function renderSAEmployees() {
         + '</select>'
         + '<span style="font-size:.78rem;color:var(--main-text3)">' + list.length + ' employees</span>'
         + '<div style="margin-left:auto;display:flex;gap:8px;flex-shrink:0">'
-        + (currentUser && currentUser.role === 'admin'
+        + (currentUser && (currentUser.role === 'admin' || (currentUser.role === 'site_admin' && saMySiteIds().length > 1))
             ? '<button class="btn btn-blue" onclick="showBulkAssignSite()">Bulk Assign Site</button>'
             : '')
         + '<button class="btn btn-green" onclick="showSAAddEmployee()">+ Add Employee</button>'
         + '</div>'
         + '</div>'
         + '<div class="' + animT.trim() + '"><div class="table-wrap"><table><thead><tr>'
-        + '<th style="width:50px">No</th><th>Name</th><th>NRIC/Passport</th><th>Company</th>'
-        // ← Site 列：site_admin 隐藏
-        + (currentUser && currentUser.role === 'site_admin' ? '' : '<th>Site Project</th>')
-        + '<th>Phone</th><th>Remark</th><th style="width:80px">Status</th><th style="width:90px">Actions</th>'
+        + '<th style="width:50px">No</th><th>Worker ID</th><th>Name</th><th>NRIC/Passport</th><th>Company</th>'
+        + '<th>Site Project</th>'
+        + '<th>Phone</th><th>Rate</th><th>Remark</th><th style="width:80px">Status</th><th style="width:90px">Actions</th>'
         + '</tr></thead><tbody>' + rows + '</tbody></table></div>'
         + pagHtml
         + '</div>'
@@ -3139,30 +3143,50 @@ function renderSAEmployees() {
     }
 }
 
-function showSAAddEmployee() {
+function saGenerateWorkerId() {
+    var now = new Date();
+    var yy = String(now.getFullYear()).slice(2);
+    var mm = String(now.getMonth() + 1).padStart(2, '0');
+    var dd = String(now.getDate()).padStart(2, '0');
+    var prefix = yy + mm + dd + '_';
+
+    // 数一下今天已经有多少个员工用了这个前缀
+    var maxSeq = 0;
+    for (var i = 0; i < SA_DB.employees.length; i++) {
+        var wid = (SA_DB.employees[i].worker_id || '').trim();
+        if (wid.indexOf(prefix) === 0) {
+            var seq = parseInt(wid.slice(prefix.length));
+            if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
+        }
+    }
+
+    var next = maxSeq + 1;
+    return prefix + String(next).padStart(3, '0');
+}
+
+async function showSAAddEmployee() {
     if (typeof showModal !== 'function') return;
 
-    // ← site_admin 不显示多选框，只显示自己的 site 名
-    var siteHtml;
-    if (currentUser && currentUser.role === 'site_admin') {
-        var mySiteName = saGetSiteName(currentUser.siteId || 0) || 'My Site';
-        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Site Prject</label>'
-                 + '<div style="padding:10px;border:1px solid var(--main-border);border-radius:8px;color:var(--main-text2)">'
-                 + esc(mySiteName) + ' </div></div>';
-    } else {
-        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Sites Project * (can select multiple)</label>'
-                 + '<div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid var(--main-border);border-radius:8px">'
-                 + saGetSiteCheckboxes([])
-                 + '</div></div>';
+    // ← 从后端拿下一个 Worker ID
+    var autoWid = '';
+    try {
+        var resp = await api('/site-attendance/next-worker-id');
+        autoWid = resp.workerId || '';
+    } catch (e) {
+        autoWid = saGenerateWorkerId(); // fallback
     }
 
     showModal(
         '<h3>Add Employee</h3>'
         + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">'
         + '<div class="field" style="grid-column:1/-1"><label>Name *</label><input class="input" id="sa-emp-name"></div>'
+        + '<div class="field"><label>Worker ID</label><input class="input" id="sa-emp-worker-id" value="' + esc(autoWid) + '"></div>'
+        + '<div class="field"><label>Rate</label><input class="input" id="sa-emp-rate"></div>'
         + '<div class="field"><label>NRIC / Passport</label><input class="input" id="sa-emp-nric"></div>'
         + '<div class="field"><label>Company</label><input class="input" id="sa-emp-company"></div>'
-        + siteHtml  // ← 用变量
+        + '<div class="field" style="grid-column:1/-1"><label>Sites Project * (can select multiple)</label>'
+        + '<div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid var(--main-border);border-radius:8px">'
+        + saGetSiteCheckboxes([]) + '</div></div>'
         + '<div class="field"><label>Phone</label><input class="input" id="sa-emp-phone"></div>'
         + '<div class="field"><label>Status</label><select class="input" id="sa-emp-status">'
         + '<option value="active">Active</option><option value="inactive">Inactive</option>'
@@ -3182,19 +3206,13 @@ async function doSAAddEmployee() {
     var name = document.getElementById('sa-emp-name').value.trim();
     var nric = document.getElementById('sa-emp-nric').value.trim();
     var phone = document.getElementById('sa-emp-phone').value.trim();
+    var workerId = document.getElementById('sa-emp-worker-id').value.trim();
+    var rate = document.getElementById('sa-emp-rate').value.trim();
     if (!name) { errEl.textContent = 'Name required'; return; }
 
-    // ← site_admin 先赋值自己的 site（挪到验证前面）
-    if (currentUser && currentUser.role === 'site_admin') {
-        var siteIds = [currentUser.siteId || 0];
-    } else {
-        // admin → 从 checkbox 拿
-        var siteIds = [];
-        document.querySelectorAll('.sa-emp-site-cb:checked').forEach(function(cb) {
-            siteIds.push(parseInt(cb.value));
-        });
-        if (!siteIds.length) { errEl.textContent = 'Please select at least one Site'; return; }
-    }
+    var siteIds = [];
+    document.querySelectorAll('.sa-emp-site-cb:checked').forEach(function(cb) { siteIds.push(parseInt(cb.value)); });
+    if (!siteIds.length) { errEl.textContent = 'Please select at least one Site'; return; }
 
     var dup = saCheckDuplicate(name, nric, phone, null);
     if (dup) { errEl.textContent = dup; return; }
@@ -3202,14 +3220,14 @@ async function doSAAddEmployee() {
         await api('/site-attendance/employees', {
             method: 'POST',
             body: {
-                name: name,
-                nric: nric,
+                name: name, nric: nric,
                 company: document.getElementById('sa-emp-company').value.trim(),
                 phone: phone,
                 status: document.getElementById('sa-emp-status').value,
                 remark: document.getElementById('sa-emp-remark').value.trim(),
-                site_id: siteIds[0],
-                site_ids: siteIds
+                site_id: siteIds[0], site_ids: siteIds,
+                worker_id: workerId,
+                rate: rate !== '' ? parseFloat(rate) : 0
             }
         });
         hideModal();
@@ -3227,30 +3245,21 @@ function showSAEditEmployee(id) {
     }
     if (!emp) return;
     if (typeof showModal !== 'function') return;
-
     var empSiteIds = saGetEmpSites(id);
-
-    // ← site_admin 不显示多选框
-    var siteHtml;
-    if (currentUser && currentUser.role === 'site_admin') {
-        var mySiteName = saGetSiteName(currentUser.siteId || 0) || 'My Site';
-        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Site Project</label>'
-                 + '<div style="padding:10px;border:1px solid var(--main-border);border-radius:8px;color:var(--main-text2)">'
-                 + esc(mySiteName) + ' </div></div>';
-    } else {
-        siteHtml = '<div class="field" style="grid-column:1/-1"><label>Sites Project * (can select multiple)</label>'
-                 + '<div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid var(--main-border);border-radius:8px">'
-                 + saGetSiteCheckboxes(empSiteIds)
-                 + '</div></div>';
-    }
+    var wid = (emp.worker_id !== undefined && emp.worker_id !== null) ? String(emp.worker_id) : '';
+    var rt = (emp.rate !== undefined && emp.rate !== null && emp.rate !== '') ? String(emp.rate) : '';
 
     showModal(
         '<h3>Edit Employee</h3>'
         + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">'
         + '<div class="field" style="grid-column:1/-1"><label>Name *</label><input class="input" id="sa-emp-name" value="' + esc(emp.name) + '"></div>'
+        + '<div class="field"><label>Worker ID</label><input class="input" id="sa-emp-worker-id" value="' + esc(wid) + '"></div>'
+        + '<div class="field"><label>Rate</label><input class="input" id="sa-emp-rate" value="' + esc(rt) + '"></div>'
         + '<div class="field"><label>NRIC / Passport</label><input class="input" id="sa-emp-nric" value="' + esc(emp.nric || '') + '"></div>'
         + '<div class="field"><label>Company</label><input class="input" id="sa-emp-company" value="' + esc(emp.company || '') + '"></div>'
-        + siteHtml  // ← 用变量
+        + '<div class="field" style="grid-column:1/-1"><label>Sites Project * (can select multiple)</label>'
+        + '<div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid var(--main-border);border-radius:8px">'
+        + saGetSiteCheckboxes(empSiteIds) + '</div></div>'
         + '<div class="field"><label>Phone</label><input class="input" id="sa-emp-phone" value="' + esc(emp.phone || '') + '"></div>'
         + '<div class="field"><label>Status</label><select class="input" id="sa-emp-status">'
         + '<option value="active"' + (emp.status === 'active' ? ' selected' : '') + '>Active</option>'
@@ -3271,19 +3280,13 @@ async function doSAEditEmployee(id) {
     var name = document.getElementById('sa-emp-name').value.trim();
     var nric = document.getElementById('sa-emp-nric').value.trim();
     var phone = document.getElementById('sa-emp-phone').value.trim();
+    var workerId = document.getElementById('sa-emp-worker-id').value.trim();
+    var rate = document.getElementById('sa-emp-rate').value.trim();
     if (!name) { errEl.textContent = 'Name required'; return; }
 
-    // ← site_admin 先赋值自己的 site（挪到验证前面）
-    if (currentUser && currentUser.role === 'site_admin') {
-        var siteIds = [currentUser.siteId || 0];
-    } else {
-        // admin → 从 checkbox 拿
-        var siteIds = [];
-        document.querySelectorAll('.sa-emp-site-cb:checked').forEach(function(cb) {
-            siteIds.push(parseInt(cb.value));
-        });
-        if (!siteIds.length) { errEl.textContent = 'Please select at least one Site'; return; }
-    }
+    var siteIds = [];
+    document.querySelectorAll('.sa-emp-site-cb:checked').forEach(function(cb) { siteIds.push(parseInt(cb.value)); });
+    if (!siteIds.length) { errEl.textContent = 'Please select at least one Site'; return; }
 
     var dup = saCheckDuplicate(name, nric, phone, id);
     if (dup) { errEl.textContent = dup; return; }
@@ -3291,14 +3294,14 @@ async function doSAEditEmployee(id) {
         await api('/site-attendance/employees/' + id, {
             method: 'PUT',
             body: {
-                name: name,
-                nric: nric,
+                name: name, nric: nric,
                 company: document.getElementById('sa-emp-company').value.trim(),
                 phone: phone,
                 status: document.getElementById('sa-emp-status').value,
                 remark: document.getElementById('sa-emp-remark').value.trim(),
-                site_id: siteIds[0],
-                site_ids: siteIds
+                site_id: siteIds[0], site_ids: siteIds,
+                worker_id: workerId,
+                rate: rate !== '' ? parseFloat(rate) : 0
             }
         });
         hideModal();
@@ -3352,9 +3355,10 @@ async function doDeleteSAEmployee(id) {
 }
 
 function showBulkAssignSite() {
-    var emps = (SA_DB.employees || []).filter(function(e) { return e.status === 'active'; });
+    var allowedIds = saMySiteIds();
+    var emps = (SA_DB.employees || []).filter(function(e) { return e.status === 'active' && (!allowedIds.length || currentUser.role === 'admin' || saGetEmpSites(e.id).some(function(sid) { return allowedIds.indexOf(sid) !== -1; })); });
     var empsHtml = emps.map(function(e, i) {
-        var searchText = (e.name + ' ' + (e.company || '') + ' ' + (e.nric || '')).toLowerCase();
+        var searchText = (e.name + ' ' + (e.company || '') + ' ' + (e.nric || '') + ' ' + (e.worker_id || '')).toLowerCase();
         return '<label class="bulk-emp-row" data-search="' + esc(searchText) + '" style="display:flex;align-items:center;gap:6px;padding:4px 6px;cursor:pointer;font-size:.82rem">'
             + '<input type="checkbox" class="bulk-emp-cb" value="' + e.id + '">'
             + '<span style="font-family:var(--font-m);color:var(--main-text3);font-size:.72rem;min-width:18px">' + (i + 1) + '</span>'
@@ -3365,8 +3369,7 @@ function showBulkAssignSite() {
             + '</label>';
     }).join('');
 
-    var sitesHtml = (SA_DB.sites || [])
-        .filter(function(s) { return !s.archived; })
+    var sitesHtml = saAccessibleSites()
         .map(function(s, i) {
             var searchText = s.name.toLowerCase();
             return '<label class="bulk-site-row" data-search="' + esc(searchText) + '" style="display:flex;align-items:center;gap:6px;padding:4px 6px;cursor:pointer;font-size:.82rem">'
@@ -3380,7 +3383,7 @@ function showBulkAssignSite() {
         + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">'
         // ── 左边：员工 ──
         + '<div>'
-        + '<input type="text" class="input" placeholder="Search employee..." oninput="bulkFilterRows(\'.bulk-emp-row\', this.value)" style="margin-bottom:8px;width:100%;padding:6px 10px;font-size:.82rem">'
+        + '<input type="text" class="input" placeholder="Search name, worker ID, company, NRIC..." oninput="bulkFilterRows(\'.bulk-emp-row\', this.value)" style="margin-bottom:8px;width:100%;padding:6px 10px;font-size:.82rem">'
         + '<label style="font-size:.82rem;font-weight:600;margin-bottom:8px;display:flex;align-items:center;gap:6px">'
         + '<input type="checkbox" onchange="document.querySelectorAll(\'.bulk-emp-cb\').forEach(function(c){c.checked=this.checked}.bind(this))"> Select All Employees</label>'
         + '<div style="max-height:250px;overflow-y:auto;border:1px solid var(--main-border);border-radius:8px;padding:8px">' + empsHtml + '</div>'
@@ -3470,24 +3473,23 @@ function saLocalDate(d) {
 
 // ← Pagination state — 每个 table 独立（和 Employee List 一样 pattern）
 var saRptEmpPage = 1, saRptEmpSize = 10;
-var saRptProjPage = 1, saRptProjSize = 10;
 var saRptSitePage = 1, saRptSiteSize = 10;
 var saRptDayPage = 1, saRptDaySize = 10;
 
 // ← 被过滤后的数据（给 pagination 用）
-var saRptEmpData = [], saRptProjData = [], saRptSiteData = [], saRptDayData = [];
+var saRptEmpData = [], saRptSiteData = [], saRptDayData = [];
 
 function renderSAReport() {
     var el = document.getElementById('sa-sa-report');
     if (!el) return;
 
     var isAdmin = currentUser && currentUser.role === 'admin';
-    var mySiteId = currentUser ? currentUser.siteId || 0 : 0;
-    var mySiteName = isAdmin ? '' : saGetSiteName(mySiteId);
+    var mySiteName = isAdmin ? '' : saMySiteIds().map(saGetSiteName).join(', ');
 
     var now = new Date();
     var defaultFrom = saLocalDate(new Date(now.getFullYear(), now.getMonth(), 1));
     var defaultTo = saLocalDate(now);
+    var currentMonth = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
 
     // ← 动画 class 只在首次
     var animF = _saReportFirstLoad ? ' pt-anim-filter' : '';
@@ -3505,14 +3507,17 @@ function renderSAReport() {
         + '<div class="' + animH.trim() + '" style="background:var(--main-surface);border:1px solid var(--main-border);border-radius:var(--radius);padding:16px 20px;margin-bottom:16px">'
         + '<h3 style="margin:0 0 14px;font-size:.9rem;font-family:var(--font-d)">Filter</h3>'
         + '<div class="sa-rec-filter-grid">'
-        + '<div class="sa-rec-filter-item sa-ios-date-field"><label>From</label><input class="input" id="sa-rpt-from" type="date" value="' + defaultFrom + '" onchange="saLoadReport()"></div>'
-        + '<div class="sa-rec-filter-item sa-ios-date-field"><label>To</label><input class="input" id="sa-rpt-to" type="date" value="' + defaultTo + '" onchange="saLoadReport()"></div>'
-        + (isAdmin
-            ? '<div class="sa-rec-filter-item"><label>Site Project</label><select class="input" id="sa-rpt-site" onchange="saLoadReport()">'
+        + '<div class="sa-rec-filter-item"><label>Filter By</label><select class="input" id="sa-rpt-mode" onchange="saRptToggleMode()">'
+            + '<option value="month">Month</option>'
+            + '<option value="range">Date Range</option>'
+            + '</select></div>'
+        + '<div class="sa-rec-filter-item" id="sa-rpt-month-wrap"><label>Month</label><input class="input" id="sa-rpt-month" type="month" value="' + currentMonth + '" onchange="saLoadReport()"></div>'
+        + '<div class="sa-rec-filter-item sa-ios-date-field" id="sa-rpt-from-wrap" style="display:none"><label>From</label><input class="input" id="sa-rpt-from" type="date" value="' + defaultFrom + '" onchange="saLoadReport()"></div>'
+        + '<div class="sa-rec-filter-item sa-ios-date-field" id="sa-rpt-to-wrap" style="display:none"><label>To</label><input class="input" id="sa-rpt-to" type="date" value="' + defaultTo + '" onchange="saLoadReport()"></div>'
+        + '<div class="sa-rec-filter-item"><label>Site Project</label><select class="input" id="sa-rpt-site" onchange="saLoadReport()">'
             + '<option value="">All Sites</option>'
             + saGetSiteOptionsAll(0)
             + '</select></div>'
-            : '')
         + '<div class="sa-rec-filter-item sa-rec-filter-item--btns">'
         + '<button class="btn btn-ghost" onclick="saResetReportFilter()">Reset</button>'
         + '<button class="btn btn-blue" onclick="saExportReport()">Export</button>'
@@ -3535,7 +3540,7 @@ function renderSAReport() {
 }
 
 function saGetSiteOptionsAll(selectedId) {
-    return (SA_DB.sites || [])
+    return saAccessibleSites()
         .map(function(s) {
             return '<option value="' + s.id + '"' + (s.id === selectedId ? ' selected' : '') + '>' + esc(s.name) + '</option>';
         }).join('');
@@ -3543,16 +3548,30 @@ function saGetSiteOptionsAll(selectedId) {
 
 function saResetReportFilter() {
     var now = new Date();
+    var currentMonth = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+    document.getElementById('sa-rpt-mode').value = 'month';
+    document.getElementById('sa-rpt-month').value = currentMonth;
     document.getElementById('sa-rpt-from').value = saLocalDate(new Date(now.getFullYear(), now.getMonth(), 1));
     document.getElementById('sa-rpt-to').value = saLocalDate(now);
     var siteEl = document.getElementById('sa-rpt-site');
     if (siteEl) siteEl.value = '';
-    saLoadReport();
+    saRptToggleMode();
 }
 
 function saLoadReport() {
-    var from = document.getElementById('sa-rpt-from') ? document.getElementById('sa-rpt-from').value : '';
-    var to = document.getElementById('sa-rpt-to') ? document.getElementById('sa-rpt-to').value : '';
+    var mode = document.getElementById('sa-rpt-mode') ? document.getElementById('sa-rpt-mode').value : 'month';
+    var from = '', to = '';
+
+    if (mode === 'month') {
+        var monthVal = document.getElementById('sa-rpt-month') ? document.getElementById('sa-rpt-month').value : '';
+        var range = saMonthToRange(monthVal);
+        from = range.from;
+        to = range.to;
+    } else {
+        from = document.getElementById('sa-rpt-from') ? document.getElementById('sa-rpt-from').value : '';
+        to = document.getElementById('sa-rpt-to') ? document.getElementById('sa-rpt-to').value : '';
+    }
+
     var siteEl = document.getElementById('sa-rpt-site');
     var siteId = siteEl ? siteEl.value : '';
 
@@ -3582,16 +3601,10 @@ function saRenderReport() {
 
     // ── Filter by site ──
     var records = saReportData;
-    if (!isAdmin) {
-        var mySiteId = currentUser ? currentUser.siteId || 0 : 0;
-        records = records.filter(function (r) { return r.siteId === mySiteId; });
-    } else {
-        var siteEl = document.getElementById('sa-rpt-site');
-        var selectedSite = siteEl ? parseInt(siteEl.value) || 0 : 0;
-        if (selectedSite) {
-            records = records.filter(function (r) { return r.siteId === selectedSite; });
-        }
-    }
+    if (!isAdmin) records = records.filter(function (r) { return saIsMySite(r.siteId); });
+    var siteEl = document.getElementById('sa-rpt-site');
+    var selectedSite = siteEl ? parseInt(siteEl.value) || 0 : 0;
+    if (selectedSite) records = records.filter(function (r) { return r.siteId === selectedSite; });
 
     // ← 去重：同 employee + date + rateType 只保留一条
     var seen = {};
@@ -3618,6 +3631,8 @@ function saRenderReport() {
         SA_DB.rates.forEach(function (r) { agg[r.name] = 0; });
         agg._total = 0;
         agg._amount = 0;
+        agg._cost = 0;
+        agg._rate = 0;
         agg._count = 0;
         return agg;
     }
@@ -3626,14 +3641,7 @@ function saRenderReport() {
         agg[r.rateType] = (agg[r.rateType] || 0) + (parseFloat(r.hours) || 0);
         agg._total += parseFloat(r.hours) || 0;
         agg._amount += (parseFloat(r.hours) || 0) * (parseFloat(r.multiplier) || 1);
-    }
-    function getProjectName(pid) {
-        if (!pid) return '—';
-        var id = parseInt(pid);
-        for (var i = 0; i < SA_DB.projects.length; i++) {
-            if (parseInt(SA_DB.projects[i].id) === id) return SA_DB.projects[i].name;
-        }
-        return 'Proj ' + pid;
+        agg._cost += (parseFloat(r.hours) || 0) * (parseFloat(r.multiplier) || 1) * saGetEmpRate(r.employeeId);
     }
 
     // ═══ 1. Summary Cards ═══
@@ -3670,53 +3678,45 @@ function saRenderReport() {
         chartsHtml = donutChart + barChart;
     }
 
-    // ═══ 3. By Employee + Project + Site ═══
+        // ═══ 3. By Employee (Payroll) ═══
+    var empInfoMap = {};
+    SA_DB.employees.forEach(function (e) {
+        empInfoMap[e.id] = { workerId: e.worker_id || '', company: e.company || '' };
+    });
+
     var empAggs = {};
     records.forEach(function (r) {
-        var key = r.employeeId + '_' + (r.projectId || 0) + '_' + (r.siteId || 0);  // ← 加 siteId
+        var key = r.employeeId;
         if (!empAggs[key]) {
             empAggs[key] = makeAgg();
             empAggs[key]._name = r.employeeName;
-            empAggs[key]._siteId = r.siteId;
-            empAggs[key]._projectId = r.projectId || 0;
+            empAggs[key]._rate = saGetEmpRate(r.employeeId);
+            empAggs[key]._workerId = (empInfoMap[r.employeeId] || {}).workerId || '';
+            empAggs[key]._company = (empInfoMap[r.employeeId] || {}).company || '';
+            empAggs[key]._days = {};
         }
+        empAggs[key]._days[r.date] = true;
         addRec(empAggs[key], r);
     });
 
-    var empRows = Object.keys(empAggs).map(function (k) { return empAggs[k]; })
-        .sort(function (a, b) { return b._total - a._total; });
+    var empRows = Object.keys(empAggs).map(function (k) {
+        empAggs[k]._totalDays = Object.keys(empAggs[k]._days).length;
+        return empAggs[k];
+    }).sort(function (a, b) { return b._total - a._total; });
 
     var empTable = saReportTable('By Employee', [
+        { key: '_workerId', label: 'Worker ID', align: 'left' },
         { key: '_name', label: 'Employee', align: 'left' },
-        { key: '_siteName', label: 'Site', align: 'left' },
-        { key: '_projName', label: 'Project', align: 'left' }
+        { key: '_company', label: 'Company', align: 'left' },
+        { key: '_totalDays', label: 'Total Days', align: 'right' }
     ], empRows, true, function (agg) {
         return {
+            _workerId: agg._workerId,
             _name: agg._name,
-            _siteName: saGetSiteName(agg._siteId || 0),
-            _projName: getProjectName(agg._projectId || 0)
+            _company: agg._company,
+            _totalDays: agg._totalDays
         };
     }, 'emp');
-
-    // ═══ 4. By Project ═══
-    var projAggs = {};
-    records.forEach(function (r) {
-        var key = r.projectId || 0;
-        if (!projAggs[key]) {
-            projAggs[key] = makeAgg();
-            projAggs[key]._name = getProjectName(key);
-        }
-        addRec(projAggs[key], r);
-    });
-
-    var projRows = Object.keys(projAggs).map(function (k) { return projAggs[k]; })
-        .sort(function (a, b) { return b._total - a._total; });
-
-    var projTable = saReportTable('By Project', [
-        { key: '_name', label: 'Project', align: 'left' }
-    ], projRows, true, function (agg) {
-        return { _name: agg._name };
-    }, 'proj');
 
     // ═══ 5. By Site (admin only) ═══
     var siteTable = '';
@@ -3735,7 +3735,7 @@ function saRenderReport() {
             .sort(function (a, b) { return b._total - a._total; });
 
         siteTable = saReportTable('By Site', [
-            { key: '_name', label: 'Site', align: 'left' }
+            { key: '_name', label: 'Site Project', align: 'left' }
         ], siteRows, true, function (agg) {
             return { _name: agg._name };
         }, 'site');
@@ -3744,11 +3744,10 @@ function saRenderReport() {
     // ═══ 6. Daily Summary ═══
     var dayAggs = {};
     records.forEach(function (r) {
-        var key = r.date + '_' + (r.siteId || 0);  // ← 加 siteId
+        var key = r.date;
         if (!dayAggs[key]) {
             dayAggs[key] = makeAgg();
             dayAggs[key]._name = r.date;
-            dayAggs[key]._siteId = r.siteId;
         }
         addRec(dayAggs[key], r);
     });
@@ -3757,17 +3756,13 @@ function saRenderReport() {
         .sort(function (a, b) { return a._name.localeCompare(b._name); });
 
     var dayTable = saReportTable('Daily Summary', [
-        { key: '_name', label: 'Date', align: 'left' },
-        { key: '_siteName', label: 'Site', align: 'left' }   // ← 加这列
+        { key: '_name', label: 'Date', align: 'left' }
     ], dayRows, true, function (agg) {
-        return {
-            _name: agg._name,
-            _siteName: saGetSiteName(agg._siteId || 0)
-        };
+        return { _name: agg._name };
     }, 'day');
 
     // ═══ Assemble ═══
-    container.innerHTML = cardsHtml + chartsHtml + empTable + projTable + siteTable + dayTable;
+    container.innerHTML = cardsHtml + chartsHtml + empTable + siteTable + dayTable;
 
     // ← 首次才有动画，更新数据不播
     if (_saReportFirstLoad) {
@@ -3989,11 +3984,6 @@ function saReportTable(title, extraCols, data, showTotal, transform, tableKey) {
             curPage = saRptEmpPage; curSize = saRptEmpSize;
             goFn = 'goSAReportEmpPage'; chgFn = 'changeSAReportEmpPageSize';
             break;
-        case 'proj':
-            saRptProjData = data;
-            curPage = saRptProjPage; curSize = saRptProjSize;
-            goFn = 'goSAReportProjPage'; chgFn = 'changeSAReportProjPageSize';
-            break;
         case 'site':
             saRptSiteData = data;
             curPage = saRptSitePage; curSize = saRptSiteSize;
@@ -4016,7 +4006,6 @@ function saReportTable(title, extraCols, data, showTotal, transform, tableKey) {
     // Write back
     switch (tableKey) {
         case 'emp': saRptEmpPage = curPage; break;
-        case 'proj': saRptProjPage = curPage; break;
         case 'site': saRptSitePage = curPage; break;
         case 'day': saRptDayPage = curPage; break;
     }
@@ -4026,10 +4015,11 @@ function saReportTable(title, extraCols, data, showTotal, transform, tableKey) {
 
     // Grand totals for ALL data (not just current page)
     var grand = SA_DB.rates.map(function (r) { return 0; });
-    var grandTotal = 0, grandAmount = 0;
+    var grandTotal = 0, grandAmount = 0, grandCost = 0;
     data.forEach(function (agg) {
         grandTotal += agg._total;
         grandAmount += agg._amount;
+        grandCost += agg._cost || 0;
         SA_DB.rates.forEach(function (r, ri) {
             grand[ri] += agg[r.name] || 0;
         });
@@ -4054,6 +4044,8 @@ function saReportTable(title, extraCols, data, showTotal, transform, tableKey) {
             + rateCells
             + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + agg._total.toFixed(1) + '</td>'
             + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + agg._amount.toFixed(2) + '</td>'
+            + '<td style="text-align:right;font-family:var(--font-m)">' + (agg._rate ? agg._rate.toFixed(2) : '\u2014') + '</td>'
+            + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + (agg._cost || 0).toFixed(2) + '</td>'
             + '</tr>';
     }).join('');
 
@@ -4069,6 +4061,8 @@ function saReportTable(title, extraCols, data, showTotal, transform, tableKey) {
             + rateTotals
             + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + grandTotal.toFixed(1) + '</td>'
             + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + grandAmount.toFixed(2) + '</td>'
+            + '<td style="text-align:right;font-family:var(--font-m)">\u2014</td>'
+            + '<td style="text-align:right;font-family:var(--font-m);font-weight:700">' + grandCost.toFixed(2) + '</td>'
             + '</tr></tfoot>';
     }
 
@@ -4085,7 +4079,7 @@ function saReportTable(title, extraCols, data, showTotal, transform, tableKey) {
         + '<th style="width:45px">No</th>'
         + extraHeaders
         + rateHeaders
-        + '<th style="text-align:right">Total Hrs</th><th style="text-align:right">Amount</th>'
+        + '<th style="text-align:right">Total Hrs</th><th style="text-align:right">Amount</th><th style="text-align:right">Rate</th><th style="text-align:right">Total Cost</th>'
         + '</tr></thead>'
         + totalRow
         + '<tbody>' + rows + '</tbody></table></div>'
@@ -4103,17 +4097,6 @@ function goSAReportEmpPage(page) {
 function changeSAReportEmpPageSize(size) {
     saRptEmpSize = parseInt(size);
     saRptEmpPage = 1;
-    saRenderReport();
-}
-
-function goSAReportProjPage(page) {
-    var totalPages = Math.ceil(saRptProjData.length / saRptProjSize) || 1;
-    saRptProjPage = Math.max(1, Math.min(page, totalPages));
-    saRenderReport();
-}
-function changeSAReportProjPageSize(size) {
-    saRptProjSize = parseInt(size);
-    saRptProjPage = 1;
     saRenderReport();
 }
 
@@ -4147,79 +4130,133 @@ function saExportReport() {
     var isAdmin = currentUser && currentUser.role === 'admin';
     var records = saReportData;
     if (!isAdmin) {
-        var mySiteId = currentUser ? currentUser.siteId || 0 : 0;
-        records = records.filter(function (r) { return r.siteId === mySiteId; });
+        var mySiteIds = saMySiteIds();
+        records = records.filter(function (r) { return mySiteIds.indexOf(r.siteId) !== -1; });
     }
 
-    function getProjectName(pid) {
-        if (!pid) return '';
-        for (var i = 0; i < SA_DB.projects.length; i++) {
-            if (SA_DB.projects[i].id === pid) return SA_DB.projects[i].name;
+    // ← 读取筛选条件
+    var rptMode = document.getElementById('sa-rpt-mode') ? document.getElementById('sa-rpt-mode').value : 'month';
+    var fromVal = '', toVal = '', monthLabel = '';
+    if (rptMode === 'month') {
+        var monthVal = document.getElementById('sa-rpt-month') ? document.getElementById('sa-rpt-month').value : '';
+        var range = saMonthToRange(monthVal);
+        fromVal = range.from;
+        toVal = range.to;
+        if (monthVal) {
+            var mp = monthVal.split('-');
+            var monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+            monthLabel = monthNames[parseInt(mp[1], 10) - 1] + ' ' + mp[0];
         }
-        return '';
+    } else {
+        fromVal = document.getElementById('sa-rpt-from') ? document.getElementById('sa-rpt-from').value : '';
+        toVal = document.getElementById('sa-rpt-to') ? document.getElementById('sa-rpt-to').value : '';
+    }
+    var reportSiteEl = document.getElementById('sa-rpt-site');
+    var reportSiteId = reportSiteEl ? parseInt(reportSiteEl.value) || 0 : 0;
+    if (reportSiteId) records = records.filter(function (r) { return r.siteId === reportSiteId; });
+    var siteLabel = reportSiteId ? saGetSiteName(reportSiteId) : 'All Sites';
+
+    // ← 通用：把 json rows 转成带标题的 aoa sheet
+    function buildSheet(sheetData, title) {
+        var headers = sheetData.length ? Object.keys(sheetData[0]) : [];
+        var dateInfo = rptMode === 'month'
+            ? ['Month', monthLabel || fromVal + ' ~ ' + toVal, '', '', '', 'Site', siteLabel]
+            : ['From', fromVal, 'To', toVal, '', 'Site', siteLabel];
+
+        var aoa = [
+            dateInfo,
+            [],
+            headers
+        ];
+        sheetData.forEach(function (row) {
+            aoa.push(headers.map(function (h) { return row[h]; }));
+        });
+        var ws = XLSX.utils.aoa_to_sheet(aoa);
+
+        // ← 标题行样式
+        for (var c = 0; c < 7; c++) {
+            var ref = XLSX.utils.encode_cell({ r: 0, c: c });
+            if (ws[ref]) ws[ref].s = { font: { bold: true, sz: 11 } };
+        }
+
+        // ← Header 行样式（row 2 = index 2）
+        for (var c = 0; c < headers.length; c++) {
+            var ref = XLSX.utils.encode_cell({ r: 2, c: c });
+            if (ws[ref]) {
+                ws[ref].s = {
+                    font: { bold: true, color: { rgb: 'FFFFFF' } },
+                    fill: { fgColor: { rgb: '374151' } },
+                    alignment: { horizontal: 'center', vertical: 'center' },
+                    border: {
+                        top: { style: 'thin', color: { rgb: '111827' } },
+                        bottom: { style: 'thin', color: { rgb: '111827' } },
+                        left: { style: 'thin', color: { rgb: '111827' } },
+                        right: { style: 'thin', color: { rgb: '111827' } }
+                    }
+                };
+            }
+        }
+
+        ws['!cols'] = headers.map(function (h) {
+            if (h === 'Worker ID') return { wch: 14 };
+            if (h === 'Employee') return { wch: 22 };
+            if (h === 'Company') return { wch: 16 };
+            if (h === 'Total Cost') return { wch: 13 };
+            if (h === 'Total Amount') return { wch: 13 };
+            if (h === 'Total Hours') return { wch: 11 };
+            return { wch: 12 };
+        });
+        ws['!rows'] = [{ hpt: 20 }, { hpt: 6 }, { hpt: 18 }];
+        return ws;
     }
 
-    // ── Sheet 1: By Employee + Project + Site ──
+    // ── Sheet 1: Payroll by Employee ──
+    var empInfoMap = {};
+    SA_DB.employees.forEach(function (e) {
+        empInfoMap[e.id] = { workerId: e.worker_id || '', company: e.company || '' };
+    });
+
     var empAggs = {};
     records.forEach(function (r) {
-        var key = r.employeeId + '_' + (r.projectId || 0) + '_' + (r.siteId || 0);  // ← 加 siteId
+        var key = r.employeeId;
         if (!empAggs[key]) {
             empAggs[key] = {};
             SA_DB.rates.forEach(function (rt) { empAggs[key][rt.name] = 0; });
             empAggs[key]._name = r.employeeName;
-            empAggs[key]._siteId = r.siteId;
-            empAggs[key]._projectId = r.projectId || 0;
+            empAggs[key]._workerId = (empInfoMap[r.employeeId] || {}).workerId || '';
+            empAggs[key]._company = (empInfoMap[r.employeeId] || {}).company || '';
+            empAggs[key]._rate = saGetEmpRate(r.employeeId);
             empAggs[key]._total = 0;
             empAggs[key]._amount = 0;
+            empAggs[key]._cost = 0;
+            empAggs[key]._days = {};
         }
         empAggs[key][r.rateType] += parseFloat(r.hours) || 0;
         empAggs[key]._total += parseFloat(r.hours) || 0;
         empAggs[key]._amount += (parseFloat(r.hours) || 0) * (parseFloat(r.multiplier) || 1);
+        empAggs[key]._cost += (parseFloat(r.hours) || 0) * (parseFloat(r.multiplier) || 1) * saGetEmpRate(r.employeeId);
+        empAggs[key]._days[r.date] = true;
     });
 
     var empSheetData = Object.keys(empAggs).map(function (k) {
         var a = empAggs[k];
         var row = {
+            'Worker ID': a._workerId,
             'Employee': a._name,
-            'Site': saGetSiteName(a._siteId || 0),       // ← Site 列
-            'Project': getProjectName(a._projectId || 0)
+            'Company': a._company,
+            'Total Days': Object.keys(a._days).length
         };
         SA_DB.rates.forEach(function (r) {
             row[SHORT[r.name] || r.label] = a[r.name] || 0;
         });
         row['Total Hours'] = a._total.toFixed(1);
-        row['Amount'] = a._amount.toFixed(2);
+        row['Total Amount'] = a._amount.toFixed(2);
+        row['Rate'] = a._rate ? a._rate.toFixed(2) : '';
+        row['Total Cost'] = (a._cost || 0).toFixed(2);
         return row;
     });
 
-    // ── Sheet 2: By Project ──
-    var projAggs = {};
-    records.forEach(function (r) {
-        var key = r.projectId || 0;
-        if (!projAggs[key]) {
-            projAggs[key] = {};
-            SA_DB.rates.forEach(function (rt) { projAggs[key][rt.name] = 0; });
-            projAggs[key]._name = getProjectName(key);
-            projAggs[key]._total = 0;
-            projAggs[key]._amount = 0;
-        }
-        projAggs[key][r.rateType] += parseFloat(r.hours) || 0;
-        projAggs[key]._total += parseFloat(r.hours) || 0;
-        projAggs[key]._amount += (parseFloat(r.hours) || 0) * (parseFloat(r.multiplier) || 1);
-    });
-
-    var projSheetData = Object.keys(projAggs).map(function (k) {
-        var a = projAggs[k];
-        var row = { 'Project': a._name };
-        SA_DB.rates.forEach(function (r) {
-            row[SHORT[r.name] || r.label] = a[r.name] || 0;
-        });
-        row['Total Hours'] = a._total.toFixed(1);
-        row['Amount'] = a._amount.toFixed(2);
-        return row;
-    });
-
-    // ── Sheet 3: By Site (admin only) ──
+    // ── Sheet 2: By Site (admin only) ──
     var siteSheetData = [];
     if (isAdmin) {
         var siteAggs = {};
@@ -4231,61 +4268,62 @@ function saExportReport() {
                 siteAggs[key]._name = saGetSiteName(key);
                 siteAggs[key]._total = 0;
                 siteAggs[key]._amount = 0;
+                siteAggs[key]._cost = 0;
             }
             siteAggs[key][r.rateType] += parseFloat(r.hours) || 0;
             siteAggs[key]._total += parseFloat(r.hours) || 0;
             siteAggs[key]._amount += (parseFloat(r.hours) || 0) * (parseFloat(r.multiplier) || 1);
+            siteAggs[key]._cost += (parseFloat(r.hours) || 0) * (parseFloat(r.multiplier) || 1) * saGetEmpRate(r.employeeId);
         });
 
         siteSheetData = Object.keys(siteAggs).map(function (k) {
             var a = siteAggs[k];
-            var row = { 'Site': a._name };
+            var row = { 'Site Project': a._name };
             SA_DB.rates.forEach(function (r) {
                 row[SHORT[r.name] || r.label] = a[r.name] || 0;
             });
             row['Total Hours'] = a._total.toFixed(1);
-            row['Amount'] = a._amount.toFixed(2);
+            row['Total Amount'] = a._amount.toFixed(2);
+            row['Total Cost'] = (a._cost || 0).toFixed(2);
             return row;
         });
     }
 
-    // ── Sheet 4: Daily Summary ──
+    // ── Sheet 3: Daily Summary ──
     var dayAggs = {};
     records.forEach(function (r) {
-        var key = r.date + '_' + (r.siteId || 0);  // ← 加 siteId
+        var key = r.date;
         if (!dayAggs[key]) {
             dayAggs[key] = {};
             SA_DB.rates.forEach(function (rt) { dayAggs[key][rt.name] = 0; });
-            dayAggs[key]._siteId = r.siteId;
             dayAggs[key]._total = 0;
             dayAggs[key]._amount = 0;
+            dayAggs[key]._cost = 0;
         }
         dayAggs[key][r.rateType] += parseFloat(r.hours) || 0;
         dayAggs[key]._total += parseFloat(r.hours) || 0;
         dayAggs[key]._amount += (parseFloat(r.hours) || 0) * (parseFloat(r.multiplier) || 1);
+        dayAggs[key]._cost += (parseFloat(r.hours) || 0) * (parseFloat(r.multiplier) || 1) * saGetEmpRate(r.employeeId);
     });
 
     var daySheetData = Object.keys(dayAggs).sort().map(function (k) {
         var a = dayAggs[k];
-        var row = {
-            'Date': k.split('_')[0],
-            'Site': saGetSiteName(a._siteId || 0)   // ← Site 列
-        };
+        var row = { 'Date': k };
         SA_DB.rates.forEach(function (r) {
             row[SHORT[r.name] || r.label] = a[r.name] || 0;
         });
         row['Total Hours'] = a._total.toFixed(1);
-        row['Amount'] = a._amount.toFixed(2);
+        row['Total Amount'] = a._amount.toFixed(2);
+        row['Total Cost'] = (a._cost || 0).toFixed(2);
         return row;
     });
 
     // ── Build Excel ──
     var wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(empSheetData), 'By Employee');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(projSheetData), 'By Project');
+    XLSX.utils.book_append_sheet(wb, buildSheet(empSheetData), 'Payroll by Employee');
     if (isAdmin && siteSheetData.length) {
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(siteSheetData), 'By Site');
+        XLSX.utils.book_append_sheet(wb, buildSheet(siteSheetData), 'By Site');
     }
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(daySheetData), 'Daily Summary');
+    XLSX.utils.book_append_sheet(wb, buildSheet(daySheetData), 'Daily Summary');
     XLSX.writeFile(wb, 'sa_report_' + saLocalDate(new Date()) + '.xlsx');
 }
