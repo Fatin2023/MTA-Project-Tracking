@@ -1575,19 +1575,24 @@ const showEditUser = userId => {
     const deptOpts = selectOptions(DB.departments, member?.departmentId);
     const curSal = member ? latestSalary(member) : 0;
     const existing = (DB.viewerScopes || {})[user.id] || [];
-    // ↓↓↓ 新增：site 选项 ↓↓↓
     const assignedSiteIds = user.siteIds || [user.siteId || user.site_id || 0].filter(Boolean);
     const siteChecks = (DB.sites || []).map(s => {
         const selected = assignedSiteIds.indexOf(s.id) !== -1;
         if (s.archived) return '';
         return `<label style="display:flex;align-items:center;gap:7px;padding:7px 9px;border:1px solid var(--main-border);border-radius:7px;cursor:pointer"><input type="checkbox" class="edit-site-admin-cb" value="${s.id}"${selected ? ' checked' : ''} style="accent-color:var(--accent)"><span>${esc(s.name)}</span></label>`;
     }).join('');
-    // ↑↑↑ 结束 ↑↑↑
 
     showModal(`
     <div style="max-height:85vh;display:flex;flex-direction:column">
         <div style="flex:1;min-height:0;overflow-y:auto">
             <h3>Edit — ${esc(user.username)}</h3>
+            <!-- ★ Role 移到最上面 -->
+            <div class="field"><label>Role</label><select class="input" id="edituser-role" onchange="toggleEditUserFields()">
+                <option value="admin"${user.role==='admin'?' selected':''}>Admin</option>
+                <option value="viewer"${user.role==='viewer'?' selected':''}>Viewer</option>
+                <option value="employee"${user.role==='employee'?' selected':''}>Employee</option>
+                <option value="site_admin"${user.role==='site_admin'?' selected':''}>Site Admin</option>
+            </select></div>
             <div id="edit-member-fields"${user.role!=='employee' && user.role!=='viewer' ? ' style="display:none"' : ''}>
                 <div class="field"><label>Full Name</label><input class="input" id="edituser-name" value="${member?esc(member.name):''}"></div>
                 <div class="field"><label>Email <span style="font-size:.72rem;color:var(--main-text3)">(for notifications)</span></label><input class="input" id="edituser-email" type="email" value="${member&&member.email?esc(member.email):''}" placeholder="e.g. john@gmail.com"></div>
@@ -1595,24 +1600,16 @@ const showEditUser = userId => {
                 <div class="field"><label>Department</label><select class="input" id="edituser-dept">${deptOpts}</select></div>
                 <div class="field"><label>Monthly Salary</label><input class="input input-mono" id="edituser-salary" type="number" value="${curSal>0?curSal:''}" placeholder="e.g. 15000.00"></div>
             </div>
-            <!-- ↓↓↓ 新增：site 字段 ↓↓↓ -->
             <div id="edit-site-fields"${user.role!=='site_admin'?' style="display:none"':''}>
                 <div class="field"><label>Sites <span style="font-size:.72rem;color:var(--main-text3)">(select one or more for Site Admin)</span></label>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;padding:8px;border:1px solid var(--main-border);border-radius:var(--radius);max-height:180px;overflow-y:auto">${siteChecks || '<span style="color:var(--main-text3)">No active sites available.</span>'}</div></div>
             </div>
-            <!-- ↑↑↑ 结束 ↑↑↑ -->
             <div id="edit-viewer-scope-fields"${user.role!=='viewer'?' style="display:none"':''}>
                 <div class="field"><label>Work Category Access</label>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px">${scopeCheckboxes(existing)}</div></div>
             </div>
             <div class="field"><label>Username</label><input class="input" id="edituser-user" value="${esc(user.username)}"></div>
             <div class="field"><label>New Password (blank = keep)</label><input class="input" id="edituser-pass" type="password" placeholder="Leave blank"></div>
-            <div class="field"><label>Role</label><select class="input" id="edituser-role" onchange="toggleEditUserFields()">
-                <option value="admin"${user.role==='admin'?' selected':''}>Admin</option>
-                <option value="viewer"${user.role==='viewer'?' selected':''}>Viewer</option>
-                <option value="employee"${user.role==='employee'?' selected':''}>Employee</option>
-                <option value="site_admin"${user.role==='site_admin'?' selected':''}>Site Admin</option>
-            </select></div>
             <p class="auth-error" id="edituser-error"></p>
         </div>
         <div style="flex-shrink:0;margin-top:16px" class="btns"><button class="btn btn-ghost" onclick="hideModal()">Cancel</button><button class="btn btn-accent" onclick="doEditUser(${userId})">Save</button></div>
@@ -1849,15 +1846,20 @@ const renderDepartmentsTable = () => {
     }, {});
 
     const rows = total === 0
-        ? '<tr><td colspan="7" style="text-align:center;color:var(--main-text3);padding:30px">No departments defined</td></tr>'
+        ? '<tr><td colspan="8" style="text-align:center;color:var(--main-text3);padding:30px">No departments defined</td></tr>'
         : page.map((d, idx) => {
             const count = memberCounts[d.id] || 0;
             const days = d.workDaysPerWeek ?? 6;
             const normal = d.normalDayHours ?? 9;
             const sat = d.saturdayHours ?? 9;
+            const picNames = (d.picMemberIds || [])
+                .map(mid => DB.members.find(m => m.id === mid)?.name)
+                .filter(Boolean)
+                .join(', ');
             return `<tr>
                 <td style="font-family:var(--font-m);color:var(--main-text3)">${start + idx + 1}</td>
                 <td style="font-weight:500">${esc(d.name)}</td>
+                <td style="font-size:.82rem;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(picNames)}">${picNames ? esc(picNames) : '<span style="color:var(--main-text3)">—</span>'}</td>
                 <td style="text-align:center;font-family:var(--font-m)">${count}</td>
                 <td style="text-align:center;font-family:var(--font-m)">${days}</td>
                 <td style="text-align:center;font-family:var(--font-m)">${normal}h</td>
@@ -1875,7 +1877,7 @@ const renderDepartmentsTable = () => {
 
     document.getElementById('departments-table-area').innerHTML =
         `<div class="table-wrap"><table><thead><tr>
-            <th style="width:50px">No</th><th>Department Name</th><th style="width:80px">Members</th><th style="width:80px">Days/Wk</th><th style="width:90px">Normal Hr</th><th style="width:90px">Sat Hr</th><th style="width:90px">Actions</th>
+            <th style="width:50px">No</th><th>Department Name</th><th style="width:180px">PIC</th><th style="width:80px">Members</th><th style="width:80px">Days/Wk</th><th style="width:90px">Normal Hr</th><th style="width:90px">Sat Hr</th><th style="width:90px">Actions</th>
         </tr></thead><tbody>${rows}</tbody></table></div>${pagHtml}`;
 };
 
@@ -1914,6 +1916,37 @@ const renderDepartmentsList = () => {
     setTimeout(() => { deptListRenderLock = false; }, 850);
 };
 
+// 构建 PIC 选择列表（可搜索、去重、去掉 Admin）
+const _buildPICMemberList = (checkedIds = []) => {
+    const seen = new Set();
+    const members = DB.members
+        .filter(m => m.name && m.name.toLowerCase() !== 'admin')
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .filter(m => {
+            const key = (m.name + '_' + (m.departmentId || '')).toLowerCase();
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+    return `
+        <input class="input" id="pic-search-input" placeholder="Search member..." oninput="_filterPICList()" style="margin-bottom:8px;padding:8px 10px;font-size:.82rem">
+        <div id="pic-member-list" style="border:1px solid var(--main-border);border-radius:6px;padding:8px;max-height:160px;overflow-y:auto">
+            ${members.map(m => `
+                <label class="pic-member-item" data-name="${esc(m.name.toLowerCase())}" style="display:flex;align-items:center;gap:8px;padding:3px 6px;cursor:pointer;border-radius:4px" onmouseover="this.style.background='var(--main-bg)'" onmouseout="this.style.background='transparent'">
+                    <input type="checkbox" class="dept-pic-cb" value="${m.id}" ${checkedIds.includes(m.id) ? 'checked' : ''} style="accent-color:var(--accent)">
+                    <span style="font-size:.85rem">${esc(m.name)}${m.departmentId ? ' <span style="color:var(--main-text3);font-size:.75rem">(' + esc(getDeptName(m.departmentId)) + ')</span>' : ''}</span>
+                </label>
+            `).join('')}
+        </div>`;
+};
+
+const _filterPICList = () => {
+    const q = (document.getElementById('pic-search-input')?.value || '').toLowerCase();
+    document.querySelectorAll('.pic-member-item').forEach(el => {
+        el.style.display = el.dataset.name.includes(q) ? '' : 'none';
+    });
+};
+
 // ── CRUD ──
 const showAddDepartment = () => {
     showModal(`<h3>New Department</h3>
@@ -1923,6 +1956,7 @@ const showAddDepartment = () => {
         <div class="field"><label>Normal Day Hours</label><input class="input" type="number" id="inp-dept-normal" value="9" min="0" max="24" step="0.5"></div>
         <div class="field"><label>Saturday Hours</label><input class="input" type="number" id="inp-dept-sat" value="9" min="0" max="24" step="0.5"></div>
     </div>
+    <div class="field"><label>Department PIC</label>${_buildPICMemberList([])}</div>
     <div class="btns"><button class="btn btn-ghost" onclick="hideModal()">Cancel</button><button class="btn btn-accent" onclick="doAddDepartment()">Create</button></div>`);
     setTimeout(() => document.getElementById('inp-dept-name')?.focus(), 100);
 };
@@ -1930,10 +1964,11 @@ const showAddDepartment = () => {
 const doAddDepartment = async () => {
     const name = document.getElementById('inp-dept-name').value.trim();
     if (!name) return;
-    const work_days_per_week = parseInt(document.getElementById('inp-dept-days').value) ?? 6;
-    const normal_day_hours = parseFloat(document.getElementById('inp-dept-normal').value) ?? 9;
-    const saturday_hours = parseFloat(document.getElementById('inp-dept-sat').value) ?? 5;
-    await api('/departments', { method: 'POST', body: { name, work_days_per_week, normal_day_hours, saturday_hours } });
+    const work_days_per_week = parseInt(document.getElementById('inp-dept-days').value) || 6;
+    const normal_day_hours = parseFloat(document.getElementById('inp-dept-normal').value) || 9;
+    const saturday_hours = parseFloat(document.getElementById('inp-dept-sat').value) || 0;
+    const pic_member_ids = Array.from(document.querySelectorAll('.dept-pic-cb:checked')).map(cb => parseInt(cb.value));
+    await api('/departments', { method: 'POST', body: { name, work_days_per_week, normal_day_hours, saturday_hours, pic_member_ids } });
     hideModal(); await loadDB(); renderDepartmentsTable();
 };
 
@@ -1946,18 +1981,30 @@ const showEditDepartment = id => {
         <div class="field"><label>Normal Day Hours</label><input class="input" type="number" id="inp-dept-normal" value="${dept.normalDayHours ?? 9}" min="0" max="24" step="0.5"></div>
         <div class="field"><label>Saturday Hours</label><input class="input" type="number" id="inp-dept-sat" value="${dept.saturdayHours ?? 5}" min="0" max="24" step="0.5"><div style="font-size:.72rem;color:var(--main-text3);margin-top:2px">Set 0 if Saturday off</div></div>
     </div>
+    <div class="field"><label>Department PIC</label>${_buildPICMemberList(dept.picMemberIds || [])}</div>
     <div class="btns"><button class="btn btn-ghost" onclick="hideModal()">Cancel</button><button class="btn btn-accent" onclick="doEditDepartment(${id})">Save</button></div>`);
-    setTimeout(() => { const el = document.getElementById('inp-dept-name'); el.focus(); el.select(); }, 100);
+    setTimeout(() => {
+        const el = document.getElementById('inp-dept-name');
+        el.focus(); el.select();
+    }, 100);
 };
 
 const doEditDepartment = async id => {
     const name = document.getElementById('inp-dept-name').value.trim();
     if (!name) return;
-    const work_days_per_week = parseInt(document.getElementById('inp-dept-days').value) ?? 6;
-    const normal_day_hours = parseFloat(document.getElementById('inp-dept-normal').value) ?? 9;
-    const saturday_hours = parseFloat(document.getElementById('inp-dept-sat').value) ?? 5;
-    await api('/departments/' + id, { method: 'PUT', body: { name, work_days_per_week, normal_day_hours, saturday_hours } });
+    const work_days_per_week = parseInt(document.getElementById('inp-dept-days').value) || 6;
+    const normal_day_hours = parseFloat(document.getElementById('inp-dept-normal').value) || 9;
+    const saturday_hours = parseFloat(document.getElementById('inp-dept-sat').value) || 0;
+    const pic_member_ids = Array.from(document.querySelectorAll('.dept-pic-cb:checked')).map(cb => parseInt(cb.value));
+    await api('/departments/' + id, { method: 'PUT', body: { name, work_days_per_week, normal_day_hours, saturday_hours, pic_member_ids } });
     hideModal(); await loadDB(); renderDepartmentsTable();
+};
+
+const isDeptPICOfMember = memberId => {
+    const m = DB.members.find(x => x.id === memberId);
+    if (!m?.departmentId) return false;
+    const dept = DB.departments.find(d => d.id === m.departmentId);
+    return !!dept?.picMemberIds?.includes(currentUser.memberId);
 };
 
 const confirmDeleteDepartment = id => {
@@ -2613,8 +2660,31 @@ const updateScopeAndProjectSelectsFromValue = (scopeId, itemEl, workplanEl, work
     if (wdEl) wdEl.closest('.field').style.display = wlOpts.length ? '' : 'none';
 };
 
+// 当前用户能看到哪些员工的考勤
+const getVisibleAttendanceMemberIds = () => {
+    const uid = currentUser?.memberId;
+    if (!uid) return [];
+
+    // Admin 看全部
+    if (currentUser.role === 'admin') return DB.members.map(m => m.id);
+
+    const visibleIds = new Set([uid]);
+
+    // Department PIC：只看自己管辖部门下的人
+    DB.departments.forEach(dept => {
+        if ((dept.picMemberIds || []).includes(uid)) {
+            DB.members.forEach(m => {
+                if (m.departmentId === dept.id) visibleIds.add(m.id);
+            });
+        }
+    });
+
+    return [...visibleIds];
+};
+
 const empBuildTimeEntryModal = (title, entry, extraProjectId) => {
-    const member = DB.members.find(m => m.id === currentUser.memberId);
+    const targetMemberId = entry?.memberId || currentUser.memberId;
+    const member = DB.members.find(m => m.id === targetMemberId);
     if (!member) return '';
 
     const isNew = !entry;
@@ -2670,7 +2740,8 @@ const showEditTimeEntry = entryId => {
     const extraProjectId = entry.projectId || null;
     showModal('<div style="max-height:85vh;overflow-y:auto;padding-right:4px">' + empBuildTimeEntryModal('Edit Time Entry', entry, extraProjectId) + '</div>');
     setTimeout(() => {
-        const member = DB.members.find(m => m.id === currentUser.memberId);
+        // ★ 用 entry 的 member，不是 currentUser
+        const member = DB.members.find(m => m.id === entry.memberId) || DB.members.find(m => m.id === currentUser.memberId);
         _empModalMember = member;
         _empModalExtraProjectId = extraProjectId;
         const curScopeId = entry.projectId ? DB.projects.find(p => p.id === entry.projectId)?.categoryId : null;
@@ -2722,7 +2793,6 @@ const saveTimeEntry = (entryId) => {
     }
     if (start >= end) { errEl.textContent = 'End time must be after start'; return; }
 
-    // 把 "Other" (value=0) 转成真实的 project ID
     let projectId = parseInt(projectIdRaw);
     if (projectId === 0) {
         const scopeVal = ssGetValue('ss-entry-scope');
@@ -2736,11 +2806,16 @@ const saveTimeEntry = (entryId) => {
     const newStart = `${date}T${start}:00`;
     const newEnd = `${date}T${end}:00`;
 
-    const overlap = checkOverlap(currentUser.memberId, date, newStart, newEnd, entryId);
+    // ★ 编辑时用原 entry 的 memberId，新增时用当前用户
+    const targetMemberId = entryId
+        ? (DB.attendance.find(a => a.id === entryId)?.memberId || currentUser.memberId)
+        : currentUser.memberId;
+
+    const overlap = checkOverlap(targetMemberId, date, newStart, newEnd, entryId);
     if (overlap) { errEl.textContent = overlap; return; }
 
     const body = {
-        memberId: currentUser.memberId,
+        memberId: targetMemberId,
         date,
         clockIn: newStart,
         clockOut: newEnd,
@@ -2800,7 +2875,6 @@ const doDeleteTimeEntry = (entryId) => {
 // ---------- Core render logic (shared) ----------
 const _doRenderEmpAttendance = (member, animate) => {
     empAttCurrentPage = 1; empAttPageSize = 10;
-    const isPIC = empIsPIC();
     if (!empAttSelectedMemberIds.length) empAttSelectedMemberIds = [member.id];
 
     const viewMemberIds = empAttSelectedMemberIds.length ? empAttSelectedMemberIds : [member.id];
@@ -2810,41 +2884,20 @@ const _doRenderEmpAttendance = (member, animate) => {
     const myScopeIds = [...new Set(myProjects.filter(p => p.categoryId).map(p => p.categoryId))];
     const myScopes = DB.scopes.filter(s => myScopeIds.includes(s.id));
 
-    let picEmpOpts = [];
-    if (isPIC) {
-        const picScopeIds = getPICScopeIds();
-        const picScopes = DB.scopes.filter(s => picScopeIds.includes(s.id));
-        const picMemberIds = new Set([member.id]);
+    const visibleIds = getVisibleAttendanceMemberIds();
+    const viewerIds = getViewerMemberIds();
+    const allEmpOpts = DB.members
+        .filter(m => visibleIds.includes(m.id) && !viewerIds.includes(m.id))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map(m => ({ value: m.id, label: m.name + (m.id === member.id ? ' (You)' : '') }));
 
-        // 原有：从 projectAssignments 收集
-        DB.projectAssignments.forEach(pa => {
-            const proj = DB.projects.find(p => p.id === pa.projectId);
-            if (proj && picScopeIds.includes(proj.categoryId)) picMemberIds.add(pa.memberId);
-        });
-
-        // 原有：从 attendance 收集
-        DB.attendance.forEach(a => {
-            if (!a.projectId) return;
-            const proj = DB.projects.find(p => p.id === a.projectId);
-            if (proj && picScopeIds.includes(proj.categoryId)) picMemberIds.add(a.memberId);
-        });
-
-        // ★ 新增：把 scope 覆盖部门下的所有成员都加进来（即使没有项目分配或考勤记录）
-        picScopes.forEach(scope => {
-            const deptIds = scope.departmentIds || [];
-            DB.members.forEach(m => {
-                if (!deptIds.length || (m.departmentId && deptIds.includes(m.departmentId))) {
-                    picMemberIds.add(m.id);
-                }
-            });
-        });
-
-        const viewerIds = getViewerMemberIds();
-        picEmpOpts = [...picMemberIds].filter(mid => !viewerIds.includes(mid))
-            .map(mid => DB.members.find(m => m.id === mid)).filter(Boolean)
-            .sort((a, b) => a.name.localeCompare(b.name))
-            .map(m => ({ value: m.id, label: m.name + (m.id === member.id ? ' (You)' : '') }));
-    }
+    // ★ Department PIC 管辖的部门（2个以上才显示筛选）
+    const uid = Number(currentUser.memberId);
+    const myDepts = DB.departments
+        .filter(d => (d.picMemberIds || []).map(Number).includes(uid))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    const showDeptFilter = myDepts.length > 1;
+    const deptOpts = myDepts.map(d => ({ value: d.id, label: d.name }));
 
     const today = todayStr();
     const d30 = new Date(); d30.setDate(d30.getDate() - 30);
@@ -2866,9 +2919,10 @@ const _doRenderEmpAttendance = (member, animate) => {
                 <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
                     <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">From</label><input type="date" class="input" id="emp-att-from" value="${defaultFrom}" onchange="applyEmpAttendanceFilter()" style="width:145px;padding:8px 10px;font-size:.82rem"></div>
                     <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">To</label><input type="date" class="input" id="emp-att-to" value="${today}" onchange="applyEmpAttendanceFilter()" style="width:145px;padding:8px 10px;font-size:.82rem"></div>
+                    ${showDeptFilter ? `<div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">Department</label><div style="min-width:140px" id="ssm-emp-dept"></div></div>` : ''}
                     <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">Category</label><div style="min-width:140px" id="ssm-emp-scope"></div></div>
                     <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">ID/Name</label><div style="min-width:160px" id="ssm-emp-item"></div></div>
-                    ${isPIC ? `<div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">Employee</label><div style="min-width:180px" id="ssm-pic-emp"></div></div>` : ''}
+                    <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">Employee</label><div style="min-width:180px" id="ssm-pic-emp"></div></div>
                     <div style="display:flex;gap:8px;margin-left:auto">
                         <button class="btn btn-ghost btn-sm" onclick="resetEmpAttendanceFilter()">Reset</button>
                     </div>
@@ -2884,17 +2938,26 @@ const _doRenderEmpAttendance = (member, animate) => {
     const setupDelay = animate ? 250 : 50;
 
     setTimeout(() => {
-        ssmCreate('ssm-emp-scope', myScopes.map(s => ({ value: s.id, label: s.name })), 'All Categories');
-        ssmCreate('ssm-emp-item', buildProjectOptions(sortProjects(myProjects)), 'All ID/Name');
-        if (isPIC) {
-            ssmCreate('ssm-pic-emp', picEmpOpts, 'All Employees');
-            ssmToggleOption('ssm-pic-emp', String(member.id), true);
-            ssmOnChange('ssm-pic-emp', () => {
-                empAttSelectedMemberIds = ssmGetValues('ssm-pic-emp').map(Number) || [member.id];
-                _updateEmpAttScopeAndItem();
+        // ★ 创建部门筛选（2个以上管辖部门才创建）
+        if (showDeptFilter) {
+            ssmCreate('ssm-emp-dept', deptOpts, 'All Departments');
+            ssmOnChange('ssm-emp-dept', () => {
                 applyEmpAttendanceFilter();
             });
         }
+
+        ssmCreate('ssm-emp-scope', myScopes.map(s => ({ value: s.id, label: s.name })), 'All Categories');
+        ssmCreate('ssm-emp-item', buildProjectOptions(sortProjects(myProjects)), 'All ID/Name');
+
+        ssmCreate('ssm-pic-emp', allEmpOpts, 'All Employees');
+        ssmToggleOption('ssm-pic-emp', String(member.id), true);
+        ssmOnChange('ssm-pic-emp', () => {
+            const vals = ssmGetValues('ssm-pic-emp').map(Number);
+            empAttSelectedMemberIds = vals.length ? vals : [currentUser.memberId];
+            _updateEmpAttScopeAndItem();
+            applyEmpAttendanceFilter();
+        });
+
         ssmOnChange('ssm-emp-scope', selected => {
             const numIds = selected.map(Number);
             const filtered = numIds.length ? myProjects.filter(p => numIds.includes(p.categoryId)) : myProjects;
@@ -2906,7 +2969,6 @@ const _doRenderEmpAttendance = (member, animate) => {
         applyEmpAttendanceFilter();
         _empAttInitialLoad = false;
 
-        // 等所有动画结束后再移除 class（filter 0.45s + head 0.7s + table 0.95s）
         if (animate) {
             setTimeout(() => {
                 const animatedEls = view.querySelectorAll('.pt-anim-filter, .pt-anim-head, .pt-anim-table');
@@ -2956,6 +3018,7 @@ const resetEmpAttendanceFilter = () => {
     document.getElementById('emp-att-from').value = d30.toISOString().slice(0,10);
     document.getElementById('emp-att-to').value = todayStr();
     empAttSelectedMemberIds = [currentUser.memberId];
+    if (document.getElementById('ssm-emp-dept')) ssmClear('ssm-emp-dept');
     ssmClear('ssm-emp-scope'); ssmClear('ssm-emp-item');
     if (document.getElementById('ssm-pic-emp')) ssmClear('ssm-pic-emp');
     _updateEmpAttScopeAndItem();
@@ -2983,10 +3046,17 @@ const applyEmpAttendanceFilter = () => {
         filtered = filtered.filter(a => expanded.includes(a.projectId));
     }
 
+    // ★ 部门筛选
+    const deptFilterIds = document.getElementById('ssm-emp-dept') ? ssmGetValues('ssm-emp-dept').map(Number) : [];
+    if (deptFilterIds.length) {
+        const deptMids = DB.members.filter(m => deptFilterIds.includes(m.departmentId)).map(m => m.id);
+        filtered = filtered.filter(a => deptMids.includes(a.memberId));
+    }
+
     filtered.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
     empAttFilteredData = filtered;
 
-        // Group by member+date for daily OT
+    // Group by member+date for daily OT
     const dayMap = new Map();
     filtered.forEach(r => {
         const key = r.memberId + '_' + r.date;
@@ -3000,8 +3070,6 @@ const applyEmpAttendanceFilter = () => {
     dayMap.forEach((dayEntries) => {
         const memberId = dayEntries[0].memberId;
         const date = dayEntries[0].date;
-
-        // Sort by clockIn time to track cumulative correctly
         dayEntries.sort((a, b) => (a.clockIn || '').localeCompare(b.clockIn || ''));
 
         const anyWithClock = dayEntries.find(r => r.clockIn && r.clockOut);
@@ -3020,12 +3088,9 @@ const applyEmpAttendanceFilter = () => {
             totalMs += entryMs;
             totalCost += getEntryCost(memberId, entryMs) || 0;
 
-            // OT only for the portion that crosses standard
             let entryOtMs = 0;
             if (prevCumulative < standardMs) {
-                if (cumulativeMs > standardMs) {
-                    entryOtMs = cumulativeMs - standardMs;
-                }
+                if (cumulativeMs > standardMs) entryOtMs = cumulativeMs - standardMs;
             } else {
                 entryOtMs = entryMs;
             }
@@ -3080,6 +3145,8 @@ const renderEmpAttendancePage = () => {
             const wp = r.work_plan_id ? DB.worklist.find(w => w.id === r.work_plan_id) : null;
             const wd = r.work_done_id ? DB.worklist.find(w => w.id === r.work_done_id) : null;
             const isOwn = r.memberId === currentUser.memberId;
+            const canEditEntry = isOwn || isDeptPICOfMember(r.memberId);
+
             const dayNum = new Date(r.date).getDay();
             const dayName = DAY_NAMES[dayNum];
             const dayColor = dayName === 'Sun' ? 'var(--danger)' : dayName === 'Sat' ? 'var(--warning)' : 'var(--main-text)';
@@ -3096,8 +3163,8 @@ const renderEmpAttendancePage = () => {
                 <td>${wp ? esc(wp.title) : '<span style="color:var(--main-text3)">\u2014</span>'}</td>
                 <td>${wd ? esc(wd.title) : '<span style="color:var(--main-text3)">\u2014</span>'}</td>
                 <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.description||'')}">${r.description ? esc(r.description) : '<span style="color:var(--main-text3)">\u2014</span>'}</td>
-                <td>${isOwn ? `<div class="actions-cell"><button class="btn-icon" onclick="showEditTimeEntry(${r.id})">&#9998;</button><button class="btn-icon danger" onclick="confirmDeleteTimeEntry(${r.id})">&#10005;</button></div>` : ''}</td>
-            </tr>`;
+                <td>${canEditEntry ? `<div class="actions-cell"><button class="btn-icon" onclick="showEditTimeEntry(${r.id})">&#9998;</button><button class="btn-icon danger" onclick="confirmDeleteTimeEntry(${r.id})">&#10005;</button></div>` : ''}</td>
+                </tr>`;
         }).join('');
 
         const pagHtml = buildPagination(filtered.length, empAttCurrentPage, empAttPageSize,
@@ -3165,7 +3232,7 @@ const showToast = message => {
 };
 
 /* ==========================================================
-   SECTION: EMPLOYEE — REPORT (PIC only) - Optimized
+   SECTION: EMPLOYEE — REPORT (Department PIC only)
    ========================================================== */
 let empRptItemPage = 1, empRptItemPageSize = 10, empRptItemData_cache = [];
 let empRptEmpPage = 1, empRptEmpPageSize = 10, empRptEmpData_cache = [];
@@ -3174,38 +3241,26 @@ let empRptMissingPage = 1, empRptMissingPageSize = 5, empRptMissingData_cache = 
 var _empRptInitialLoad = false;
 
 // ---------- helpers ----------
-const getPICScopeIds = () => {
-    if (!currentUser?.memberId) return [];
-    return DB.scopes.filter(s => s.picMemberIds?.includes(currentUser.memberId)).map(s => s.id);
+
+// 是否 Department PIC
+const isDeptPIC = () => {
+    const uid = currentUser?.memberId;
+    if (!uid) return false;
+    return DB.departments.some(d => (d.picMemberIds || []).includes(uid));
 };
 
+// Department PIC 管辖的员工
 const getPICMemberIds = () => {
-    const picScopeIds = getPICScopeIds();
-    if (!picScopeIds.length) return [];
-    const picScopes = DB.scopes.filter(s => picScopeIds.includes(s.id));
-    const picProjectIds = DB.projects.filter(p => p.categoryId && picScopeIds.includes(p.categoryId)).map(p => p.id);
+    const uid = currentUser?.memberId;
+    if (!uid) return [];
+    const memberIds = new Set([uid]); // ★ 加入自己
 
-    const memberIds = new Set();
-
-    // 原有：从 projectAssignments 收集
-    DB.projectAssignments.forEach(pa => {
-        const proj = DB.projects.find(p => p.id === pa.projectId);
-        if (proj && picScopeIds.includes(proj.categoryId)) memberIds.add(pa.memberId);
-    });
-
-    // 原有：从 attendance 收集
-    DB.attendance.forEach(a => {
-        if (a.projectId && picProjectIds.includes(a.projectId)) memberIds.add(a.memberId);
-    });
-
-    // ★ 新增：把 scope 覆盖部门下的所有成员都加进来
-    picScopes.forEach(scope => {
-        const deptIds = scope.departmentIds || [];
-        DB.members.forEach(m => {
-            if (!deptIds.length || (m.departmentId && deptIds.includes(m.departmentId))) {
-                memberIds.add(m.id);
-            }
-        });
+    DB.departments.forEach(dept => {
+        if ((dept.picMemberIds || []).includes(uid)) {
+            DB.members.forEach(m => {
+                if (m.departmentId === dept.id) memberIds.add(m.id);
+            });
+        }
     });
 
     const viewerIds = getViewerMemberIds();
@@ -3253,19 +3308,9 @@ const buildEmpRptEmpOpts = (scopeIds, itemIds) => {
         .map(m => ({ value: m.id, label: m.name }));
 };
 
-// ---------- Main Render ----------
-let empRptRenderLock = false;
-const renderEmpReport = () => {
-    if (empRptRenderLock) return;
-    empRptRenderLock = true;
-
-    const today = todayStr();
-    const d30 = new Date(); d30.setDate(d30.getDate() - 30);
-    const defaultFrom = d30.toISOString().slice(0, 10);
-
-    const picScopeIds = getPICScopeIds();
-    const allScopeIds = picScopeIds.slice();
-    const picMemberIds = getPICMemberIds();
+// 从可见成员的项目中收集 scope ID
+const _collectRptScopeIds = (picMemberIds) => {
+    const allScopeIds = [];
     DB.attendance.forEach(a => {
         if (picMemberIds.includes(a.memberId) && a.projectId) {
             const proj = DB.projects.find(p => p.id === a.projectId);
@@ -3274,18 +3319,55 @@ const renderEmpReport = () => {
             }
         }
     });
+    DB.projectAssignments.forEach(pa => {
+        if (picMemberIds.includes(pa.memberId)) {
+            const proj = DB.projects.find(p => p.id === pa.projectId);
+            if (proj?.categoryId && !allScopeIds.includes(proj.categoryId)) {
+                allScopeIds.push(proj.categoryId);
+            }
+        }
+    });
+    return allScopeIds;
+};
+
+// ---------- Main Render ----------
+let empRptRenderLock = false;
+const renderEmpReport = () => {
+    if (empRptRenderLock) return;
+
+    if (!isDeptPIC()) {
+        document.getElementById('emp-report').innerHTML = `
+            <div class="app-header"><h2>Report</h2></div>
+            <div class="app-body" style="text-align:center;padding:60px;color:var(--main-text3)">
+                You don't have permission to view this report.<br>Only Department PIC can access this page.
+            </div>`;
+        return;
+    }
+
+    empRptRenderLock = true;
+
+    const today = todayStr();
+    const d30 = new Date(); d30.setDate(d30.getDate() - 30);
+    const defaultFrom = d30.toISOString().slice(0, 10);
+
+    const picMemberIds = getPICMemberIds();
+    const allScopeIds = _collectRptScopeIds(picMemberIds);
+
+    // ★ 只拿管辖的部门
+    const uid = currentUser.memberId;
+    const myDepts = DB.departments.filter(d => (d.picMemberIds || []).includes(uid)).sort((a, b) => a.name.localeCompare(b.name));
+    const showDeptFilter = myDepts.length > 1; // ★ 2个以上才显示
 
     const scopeList = DB.scopes.filter(s => allScopeIds.includes(s.id)).sort((a, b) => a.name.localeCompare(b.name));
-    const deptList = DB.departments.slice().sort((a, b) => a.name.localeCompare(b.name));
     const picProjects = sortProjects(DB.projects.filter(p => p.categoryId && allScopeIds.includes(p.categoryId)));
 
     const scopeOpts = scopeList.map(s => ({ value: s.id, label: s.name }));
-    const deptOpts = deptList.map(d => ({ value: d.id, label: d.name }));
+    const deptOpts = myDepts.map(d => ({ value: d.id, label: d.name })); // ★ 只列管辖的
     const itemOpts = buildProjectOpts(picProjects);
     const empOpts = buildEmpRptEmpOpts([], []);
 
     document.getElementById('emp-report').innerHTML = `
-        <div class="app-header"><h2>Report</h2><div class="header-sub">PIC summary and analytics</div></div>
+        <div class="app-header"><h2>Report</h2><div class="header-sub">Department PIC summary and analytics</div></div>
         <div class="app-body" style="max-width:none">
             <div class="pt-anim-filter filter-sticky" style="background:var(--main-surface);border:1px solid var(--main-border);border-radius:var(--radius);padding:16px 20px;margin-bottom:24px;box-shadow:0 1px 3px rgba(0,0,0,.04)">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
@@ -3295,7 +3377,7 @@ const renderEmpReport = () => {
                 <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
                     <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">From</label><input type="date" class="input" id="emp-rpt-from" value="${defaultFrom}" onchange="generateEmpReport()" style="width:155px;padding:8px 10px;font-size:.82rem"></div>
                     <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">To</label><input type="date" class="input" id="emp-rpt-to" value="${today}" onchange="generateEmpReport()" style="width:155px;padding:8px 10px;font-size:.82rem"></div>
-                    <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">Department</label><div style="min-width:140px" id="ssm-emp-rpt-dept"></div></div>
+                    ${showDeptFilter ? `<div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">Department</label><div style="min-width:140px" id="ssm-emp-rpt-dept"></div></div>` : ''}
                     <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">Category</label><div style="min-width:140px" id="ssm-emp-rpt-scope"></div></div>
                     <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">ID/Name</label><div style="min-width:160px" id="ssm-emp-rpt-item"></div></div>
                     <div style="display:flex;align-items:center;gap:6px"><label style="font-size:.78rem;color:var(--main-text3);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap">Employee</label><div style="min-width:160px" id="ssm-emp-rpt-emp"></div></div>
@@ -3309,7 +3391,7 @@ const renderEmpReport = () => {
         </div>`;
 
     setTimeout(() => {
-        ssmCreate('ssm-emp-rpt-dept', deptOpts, 'All Departments');
+        if (showDeptFilter) ssmCreate('ssm-emp-rpt-dept', deptOpts, 'All Departments');
         ssmCreate('ssm-emp-rpt-scope', scopeOpts, 'All Categories');
         ssmCreate('ssm-emp-rpt-item', itemOpts, 'All ID/Names');
         ssmCreate('ssm-emp-rpt-emp', empOpts, 'All Employees');
@@ -3319,7 +3401,7 @@ const renderEmpReport = () => {
             const filtered = numIds.length ? picProjects.filter(p => numIds.includes(p.categoryId)) : picProjects;
             ssmUpdate('ssm-emp-rpt-item', buildProjectOpts(filtered), true);
             const itemIds = ssmGetValues('ssm-emp-rpt-item').map(Number);
-            const deptIds = ssmGetValues('ssm-emp-rpt-dept').map(Number);
+            const deptIds = showDeptFilter ? ssmGetValues('ssm-emp-rpt-dept').map(Number) : [];
             let empOpts = buildEmpRptEmpOpts(numIds, itemIds);
             if (deptIds.length) {
                 const deptMids = DB.members.filter(m => deptIds.includes(m.departmentId)).map(m => m.id);
@@ -3329,23 +3411,25 @@ const renderEmpReport = () => {
             generateEmpReport();
         });
 
-        ssmOnChange('ssm-emp-rpt-dept', (selectedDeptIds) => {
-            const numIds = selectedDeptIds.map(Number);
-            const scopeIds = ssmGetValues('ssm-emp-rpt-scope').map(Number);
-            const itemIds = ssmGetValues('ssm-emp-rpt-item').map(Number);
-            let empOpts = buildEmpRptEmpOpts(scopeIds, itemIds);
-            if (numIds.length) {
-                const deptMids = DB.members.filter(m => numIds.includes(m.departmentId)).map(m => m.id);
-                empOpts = empOpts.filter(o => deptMids.includes(parseInt(o.value)));
-            }
-            ssmUpdate('ssm-emp-rpt-emp', empOpts, true);
-            generateEmpReport();
-        });
+        if (showDeptFilter) {
+            ssmOnChange('ssm-emp-rpt-dept', (selectedDeptIds) => {
+                const numIds = selectedDeptIds.map(Number);
+                const scopeIds = ssmGetValues('ssm-emp-rpt-scope').map(Number);
+                const itemIds = ssmGetValues('ssm-emp-rpt-item').map(Number);
+                let empOpts = buildEmpRptEmpOpts(scopeIds, itemIds);
+                if (numIds.length) {
+                    const deptMids = DB.members.filter(m => numIds.includes(m.departmentId)).map(m => m.id);
+                    empOpts = empOpts.filter(o => deptMids.includes(parseInt(o.value)));
+                }
+                ssmUpdate('ssm-emp-rpt-emp', empOpts, true);
+                generateEmpReport();
+            });
+        }
 
         ssmOnChange('ssm-emp-rpt-item', (selectedItemIds) => {
             const scopeIds = ssmGetValues('ssm-emp-rpt-scope').map(Number);
             const itemIds = selectedItemIds.map(Number);
-            const deptIds = ssmGetValues('ssm-emp-rpt-dept').map(Number);
+            const deptIds = showDeptFilter ? ssmGetValues('ssm-emp-rpt-dept').map(Number) : [];
             let empOpts = buildEmpRptEmpOpts(scopeIds, itemIds);
             if (deptIds.length) {
                 const deptMids = DB.members.filter(m => deptIds.includes(m.departmentId)).map(m => m.id);
@@ -3377,8 +3461,13 @@ const resetEmpReport = () => {
     document.getElementById('emp-rpt-from').value = d30.toISOString().slice(0, 10);
     document.getElementById('emp-rpt-to').value = todayStr();
     ssmClear('ssm-emp-rpt-scope');
-    ssmClear('ssm-emp-rpt-dept');
-    const picProjects = sortProjects(DB.projects.filter(p => p.categoryId && getPICScopeIds().includes(p.categoryId)));
+    if (document.getElementById('ssm-emp-rpt-dept')) ssmClear('ssm-emp-rpt-dept');
+    ssmClear('ssm-emp-rpt-item');
+    ssmClear('ssm-emp-rpt-emp');
+
+    const picMemberIds = getPICMemberIds();
+    const allScopeIds = _collectRptScopeIds(picMemberIds);
+    const picProjects = sortProjects(DB.projects.filter(p => p.categoryId && allScopeIds.includes(p.categoryId)));
     ssmUpdate('ssm-emp-rpt-item', buildProjectOpts(picProjects), false);
     ssmUpdate('ssm-emp-rpt-emp', buildEmpRptEmpOpts([], []), false);
     generateEmpReport();
@@ -3541,7 +3630,7 @@ const generateEmpReport = () => {
             <div class="stat-card${ac}"><div class="stat-label">Active ID/Name</div><div class="stat-value">${itemMap.size}</div></div>
         </div>`;
 
-        // ========== Missing Attendance Detection ==========
+    // ========== Missing Attendance Detection ==========
     const holidayDates = new Set((DB.publicHolidays || []).map(h => h.date));
     let checkMembers = picMemberIds.map(mid => DB.members.find(m => m.id === mid)).filter(m => m && m.role === 'employee');
     if (empIds.length) {

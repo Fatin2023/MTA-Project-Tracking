@@ -565,12 +565,19 @@ app.delete('/api/positions/:id', requireEdit, async (req, res) => {
 app.get('/api/departments', requireAuth, async (req, res) => {
     try {
         const result = await pool.query('SELECT * FROM departments ORDER BY id');
+        const picsResult = await pool.query('SELECT department_id, member_id FROM department_pics');
+        const picsMap = {};
+        picsResult.rows.forEach(r => {
+            if (!picsMap[r.department_id]) picsMap[r.department_id] = [];
+            picsMap[r.department_id].push(r.member_id);
+        });
         res.json(result.rows.map(r => ({
             id: r.id,
             name: r.name,
             workDaysPerWeek: r.work_days_per_week,
             normalDayHours: parseFloat(r.normal_day_hours),
-            saturdayHours: parseFloat(r.saturday_hours)
+            saturdayHours: parseFloat(r.saturday_hours),
+            picMemberIds: picsMap[r.id] || []
         })));
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -578,25 +585,44 @@ app.get('/api/departments', requireAuth, async (req, res) => {
 });
 
 app.post('/api/departments', requireEdit, async (req, res) => {
-    const { name, work_days_per_week, normal_day_hours, saturday_hours } = req.body;
+    const { name, work_days_per_week, normal_day_hours, saturday_hours, pic_member_ids } = req.body;
     try {
         const result = await pool.query(
             'INSERT INTO departments (name, work_days_per_week, normal_day_hours, saturday_hours) VALUES ($1, $2, $3, $4) RETURNING id',
             [name, work_days_per_week ?? 5, normal_day_hours ?? 9, saturday_hours ?? 0]
         );
-        res.json({ id: result.rows[0].id, name });
+        const deptId = result.rows[0].id;
+        if (pic_member_ids && pic_member_ids.length) {
+            for (const mid of pic_member_ids) {
+                await pool.query(
+                    'INSERT INTO department_pics (department_id, member_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+                    [deptId, mid]
+                );
+            }
+        }
+        res.json({ id: deptId, name });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
 });
 
 app.put('/api/departments/:id', requireEdit, async (req, res) => {
-    const { name, work_days_per_week, normal_day_hours, saturday_hours } = req.body;
+    const { name, work_days_per_week, normal_day_hours, saturday_hours, pic_member_ids } = req.body;
     try {
         await pool.query(
             'UPDATE departments SET name = $1, work_days_per_week = $2, normal_day_hours = $3, saturday_hours = $4 WHERE id = $5',
             [name, work_days_per_week ?? 5, normal_day_hours ?? 9, saturday_hours ?? 0, req.params.id]
         );
+        // 先清旧 PIC，再插新的
+        await pool.query('DELETE FROM department_pics WHERE department_id = $1', [req.params.id]);
+        if (pic_member_ids && pic_member_ids.length) {
+            for (const mid of pic_member_ids) {
+                await pool.query(
+                    'INSERT INTO department_pics (department_id, member_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+                    [req.params.id, mid]
+                );
+            }
+        }
         res.json({ success: true });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -3078,7 +3104,13 @@ async function initDB() {
             name VARCHAR(255) NOT NULL UNIQUE,
             created_at TIMESTAMP DEFAULT NOW(),
             updated_at TIMESTAMP DEFAULT NOW()
-        )`
+        )`,
+        `CREATE TABLE IF NOT EXISTS department_pics (
+            id SERIAL PRIMARY KEY,
+            department_id INT REFERENCES departments(id) ON DELETE CASCADE,
+            member_id INT REFERENCES members(id) ON DELETE CASCADE,
+            UNIQUE(department_id, member_id)
+        )`,
     ];
 
     for (var i = 0; i < tables.length; i++) {
