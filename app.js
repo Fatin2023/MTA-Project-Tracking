@@ -2813,20 +2813,36 @@ const _doRenderEmpAttendance = (member, animate) => {
     let picEmpOpts = [];
     if (isPIC) {
         const picScopeIds = getPICScopeIds();
+        const picScopes = DB.scopes.filter(s => picScopeIds.includes(s.id));
         const picMemberIds = new Set([member.id]);
+
+        // 原有：从 projectAssignments 收集
         DB.projectAssignments.forEach(pa => {
             const proj = DB.projects.find(p => p.id === pa.projectId);
             if (proj && picScopeIds.includes(proj.categoryId)) picMemberIds.add(pa.memberId);
         });
+
+        // 原有：从 attendance 收集
         DB.attendance.forEach(a => {
             if (!a.projectId) return;
             const proj = DB.projects.find(p => p.id === a.projectId);
             if (proj && picScopeIds.includes(proj.categoryId)) picMemberIds.add(a.memberId);
         });
+
+        // ★ 新增：把 scope 覆盖部门下的所有成员都加进来（即使没有项目分配或考勤记录）
+        picScopes.forEach(scope => {
+            const deptIds = scope.departmentIds || [];
+            DB.members.forEach(m => {
+                if (!deptIds.length || (m.departmentId && deptIds.includes(m.departmentId))) {
+                    picMemberIds.add(m.id);
+                }
+            });
+        });
+
         const viewerIds = getViewerMemberIds();
         picEmpOpts = [...picMemberIds].filter(mid => !viewerIds.includes(mid))
             .map(mid => DB.members.find(m => m.id === mid)).filter(Boolean)
-            .sort((a,b) => a.name.localeCompare(b.name))
+            .sort((a, b) => a.name.localeCompare(b.name))
             .map(m => ({ value: m.id, label: m.name + (m.id === member.id ? ' (You)' : '') }));
     }
 
@@ -3166,15 +3182,32 @@ const getPICScopeIds = () => {
 const getPICMemberIds = () => {
     const picScopeIds = getPICScopeIds();
     if (!picScopeIds.length) return [];
+    const picScopes = DB.scopes.filter(s => picScopeIds.includes(s.id));
     const picProjectIds = DB.projects.filter(p => p.categoryId && picScopeIds.includes(p.categoryId)).map(p => p.id);
+
     const memberIds = new Set();
+
+    // 原有：从 projectAssignments 收集
     DB.projectAssignments.forEach(pa => {
         const proj = DB.projects.find(p => p.id === pa.projectId);
         if (proj && picScopeIds.includes(proj.categoryId)) memberIds.add(pa.memberId);
     });
+
+    // 原有：从 attendance 收集
     DB.attendance.forEach(a => {
         if (a.projectId && picProjectIds.includes(a.projectId)) memberIds.add(a.memberId);
     });
+
+    // ★ 新增：把 scope 覆盖部门下的所有成员都加进来
+    picScopes.forEach(scope => {
+        const deptIds = scope.departmentIds || [];
+        DB.members.forEach(m => {
+            if (!deptIds.length || (m.departmentId && deptIds.includes(m.departmentId))) {
+                memberIds.add(m.id);
+            }
+        });
+    });
+
     const viewerIds = getViewerMemberIds();
     return [...memberIds].filter(mid => !viewerIds.includes(mid));
 };
