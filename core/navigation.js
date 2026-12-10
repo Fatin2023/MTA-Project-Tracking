@@ -127,9 +127,9 @@ function empIsPIC() {
 async function empNav(tab, el) {
     var reportNav = document.getElementById('emp-nav-report');
     if (reportNav) {
-        reportNav.style.display = empIsPIC() ? '' : 'none';
+        reportNav.style.display = isDeptPIC() ? '' : 'none';
     }
-    if (tab === 'report' && !empIsPIC()) {
+    if (tab === 'report' && !isDeptPIC()) {
         tab = 'attendance';
     }
 

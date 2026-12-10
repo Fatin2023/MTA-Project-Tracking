@@ -907,16 +907,17 @@ function saLoadHoursForDate() {
     var date = dateEl ? dateEl.value : '';
     if (!date) { saAutoPreview(); return; }
 
-    // ← 清掉旧的
     _saExistingRecords = {};
 
-    // Clear all inputs
+    // ★ 全部清空，包括 ampm
     document.querySelectorAll('.sa-hours-input').forEach(function (input) { input.value = ''; });
     document.querySelectorAll('.sa-break-input').forEach(function (input) { input.value = ''; });
     document.querySelectorAll('[id^="sa-in-h-"]').forEach(function (s) { s.value = ''; });
     document.querySelectorAll('[id^="sa-in-m-"]').forEach(function (s) { s.value = ''; });
+    document.querySelectorAll('[id^="sa-in-ampm-"]').forEach(function (s) { s.value = ''; });
     document.querySelectorAll('[id^="sa-out-h-"]').forEach(function (s) { s.value = ''; });
     document.querySelectorAll('[id^="sa-out-m-"]').forEach(function (s) { s.value = ''; });
+    document.querySelectorAll('[id^="sa-out-ampm-"]').forEach(function (s) { s.value = ''; });
     document.querySelectorAll('[id^="sa-duration-"]').forEach(function (el) {
         if (el.tagName === 'TD') el.textContent = '—';
     });
@@ -924,7 +925,6 @@ function saLoadHoursForDate() {
     api('/site-attendance/work-records?from=' + date + '&to=' + date).then(function (data) {
         data = data || [];
 
-        // ← 存已有记录
         data.forEach(function (rec) {
             _saExistingRecords[rec.employeeId + '_' + rec.rateType] = rec;
         });

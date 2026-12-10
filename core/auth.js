@@ -67,10 +67,10 @@ const applyNavPermissions = () => {
         });
     });
 
-    // employee: Report 只有 PIC 能看
+    // ★ employee: Report 只有 Department PIC 能看
     var reportNav = document.getElementById('emp-nav-report');
     if (reportNav) {
-        reportNav.style.display = empIsPIC() ? '' : 'none';
+        reportNav.style.display = isDeptPIC() ? '' : 'none';
     }
 };
 
